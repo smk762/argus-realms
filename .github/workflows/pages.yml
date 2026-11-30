@@ -3,7 +3,7 @@ name: Deploy Atlas and Realms
 # Builds the hosted demo (atlas.dragonhound.dev and realms.dragonhound.dev) and deploys dist/static to Cloudflare
 # Pages project atlas-realms and arena/dist to Cloudflare Pages project argus-realms, by the suite standard (argus-ci
 # README, "pages-deploy"): prod-from: dev, so every dev commit that passed CI is production. Switch it to `tag` with a
-# release, and dev becomes staging (https://dev.atlas-realms.pages.dev, https://dev.argus-realms.pages.dev) with
+# release, and dev becomes staging (https://dev.atlas-realms-411.pages.dev, https://dev.argus-realms.pages.dev) with
 # production from v* tags.
 #
 # Needs two repo secrets: CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
