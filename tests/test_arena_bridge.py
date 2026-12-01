@@ -180,3 +180,24 @@ def test_an_order_joins_the_tick_due_now_not_a_past_one(arena):
 @pytest.mark.parametrize("request_text", ["", "{not json", "[1, 2]", '"call"'])
 def test_handle_answers_a_malformed_request(arena, request_text):
     assert json.loads(arena.handle(request_text))["status"] == 400
+
+
+def test_odds_are_a_read_that_changes_nothing():
+    """The chat's advisor reads `odds` as often as it likes; a game that asks plays exactly like one that doesn't."""
+    asks, quiet = Arena(REGIONS), Arena(REGIONS)
+    for a in (asks, quiet):
+        a.call("POST", "/api/solo", {"name": "t", "unit_class": "tank", "tick_every": 0.25, "seed": SEED}, now=100.0)
+    seen = 0
+    for step in range(1, 41):
+        now = 100.0 + step
+        o = asks.call("GET", "/api/solo/local/odds", now=now)
+        st = asks.call("GET", "/api/solo/local/state", now=now)
+        assert st == quiet.call("GET", "/api/solo/local/state", now=now)  # polled alike: catch-up is lazy
+        me = next(u for u in st["units"] if u["user_id"] == st["you"])
+        assert o["on_map"] is me["on_map"]
+        on_map = {u["user_id"] for u in st["units"] if u["on_map"]}
+        assert {x["user"] for x in o["odds"]} == (on_map - {st["you"]} if me["on_map"] else set())
+        for x in o["odds"]:
+            assert 0 <= x["win"] <= 1 and 0 <= x["lost"] <= 1
+        seen += len(o["odds"])
+    assert seen, "no units on the map to give odds against"

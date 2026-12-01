@@ -325,3 +325,27 @@ make arena-dev              # build and serve on http://127.0.0.1:8120 with the 
 make arena-test             # build without tiles + the parity test (in `make check` and CI)
 node arena/test/playtest.mjs http://127.0.0.1:8120/ review   # Playwright play-test, local only
 ```
+
+## Chat (optional, on the player's own key)
+
+Issue #59. A chat panel turns plain-language orders ("go destroy Jackal") into the game's own orders, on the player's
+own LLM key, from the browser straight to the provider they pick. It follows the Open Agentic Web MVP profile with the
+agentify-website skill's runtime (cognizant-ai-labs/agentic-web, Apache-2.0), vendored at a pinned commit.
+
+- **Nothing without it.** The game never needs the chat. Nothing of it loads until the Chat button is pressed, and
+  nothing is sent anywhere until the player connects a provider or saves a key (AI model settings: Connect with
+  OpenRouter or Otari, or a pasted key). The panel says, before the first message, where chat text and the player's
+  view of the game go, and that free models may keep prompts.
+- **The model is not in the tick loop.** It turns a message into orders once; the engine plays them out.
+- **One order path.** Each action wraps a request the panel already makes (`window.arenaPage` in `app.js`), so a chat
+  order is the same request as the button's. Replays need the orders, never the model.
+- **Coins ask first.** `hire`, `buy_city` and `repair` are `irreversible`: the runtime waits for the player's
+  confirmation, which shows the engine's current price. The model can't change those marks.
+- **What the player sees.** Reads return the player's own state; place names are argus-atlas labels on playable hexes
+  only. A name resolves only on an exact match, otherwise the reply lists the nearest names.
+- **CSP.** `connect-src` gains the panel's providers; `style-src` gains one hash, for the runtime's injected `<style>`.
+  No third-party script: any script on the origin can read the key.
+
+Later phases: standing multi-tick plans with a visible "current orders" line, the council of advisors, and publishing
+the network (`agent-manifest.json`, `.well-known/`) for other agent sites.
+

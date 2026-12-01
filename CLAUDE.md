@@ -59,6 +59,11 @@ skip locally unless `ATLAS_REALMS_TEST_DSN` is set (`make test-db`).
 | Postgres reachable from a pod other than the API, the workers and the migrate job, or any ingress to a worker | `tests/test_k8s.py::test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers`; CI `k8s` (kind + Calico: an unlabelled pod must fail to connect) |
 | A hand-rolled `/health` | argus-ci `handrolled-health` (CI `suite-rules`). One exception: the world API's route in `api.py` (`nosemgrep`) until argus-atlas 0.6 allows argus-cortex 0.16's `install_health` |
 | Tile maths reimplemented here instead of imported from argus-atlas, or a general map feature built here rather than in argus-atlas | **UNENFORCED**: review only (no check can tell a reimplementation or a "general" feature from game code) |
+| An edited, extra or missing file in the vendored agent runtime (`arena/vendor/agentify-website/`), or the 1.5 MB LangChain bundle shipped | `tests/test_arena_chat.py::test_the_vendored_runtime_is_its_pin`, `::test_an_edited_extra_or_missing_vendored_file_is_caught`; `arena/build.py` refuses to build (`scripts/vendor_agentify.py check`) |
+| The chat opening more of the CSP than its LLM providers (`connect-src`) and its runtime's one `<style>` hash: no `'unsafe-inline'`, no third-party script (any script on the origin can read the player's key) | `tests/test_arena_chat.py::test_the_csp_adds_only_the_llm_providers_and_the_runtime_style_hash` |
+| The chat spending coins without the player's confirmation, an order from chat that differs from the same order from the UI, a name resolved to something not on the player's map, or a chat game that can't be replayed from its orders alone | CI `arena`: `arena/test/chat.test.mjs` (scripted model through the vendored runner, real rules in Pyodide) |
+| The chat network failing upstream's check (`build_network.mjs`), or an odds read that changes the game | `arena/build.py` (`add_chat` fails on any error or warning); `tests/test_arena_bridge.py::test_odds_are_a_read_that_changes_nothing` |
+| Anything of the chat loading, or any request off the origin, before the player opens it with a key | **UNENFORCED** in CI: `arena/test/chat-look.mjs` checks it locally in Chromium |
 | A loading quote (`arena/src/quotes.json`) that isn't genuine and sourced | **UNENFORCED**: needs a human to check the source |
 
 ## Layout
@@ -156,6 +161,20 @@ game's z10 by `rules.chunks.at_zoom`. The tick copies the world with `World.snap
 on Iceland); a new mutable field on Hex/Unit/User/Contract must be copied there (`tests/test_world_snapshot.py`). Any engine change is picked up by rebuilding; the parity test fails on a stale bundle.
 Don't edit `site/vendor/dh` from here: the arena copies it at build time (its pasted strip may differ only in the
 label suffix, which `build.py` allows). Loading quotes live in `arena/src/quotes.json`: genuine, sourced words only.
+
+Chat (issue #59, phase 1; `arena/src/chat/`): an optional chat on the player's own LLM key, in the browser. `app.js`
+exposes `window.arenaPage` (the player's own reads and `submitOrder`, the panel's one order path) and imports
+`chat/mount.js` only when the Chat button is pressed. `actions.js` registers the site actions the network's one front
+agent (`realms_marshal`, `realms.hocon`) gets as `website_*` tools: reads, orders that run at once, and `hire`,
+`buy_city`, `repair` as `irreversible` (the runtime asks; `mount.js` shows the engine's price). Names resolve only by
+exact match against what is on the player's map (argus-atlas labels on playable hexes, players), else nothing plus
+the nearest names. No rule logic in the actions: the engine prices and refuses, and a write waits for its tick's
+result. The runtime is vendored from cognizant-ai-labs/agentic-web at a pinned commit (`arena/vendor/agentify-website/`,
+`python arena/scripts/vendor_agentify.py sync <checkout>` / `check`; never edit the copies). `build.py` copies it into
+`dist/chat/runtime/`, builds and checks `realms.network.json` with its own `build_network.mjs`, and hashes the
+runtime's one injected `<style>` for the CSP (`chat/chat.css` stands in for its blocked `style=""` attributes).
+`/api/solo/{sid}/odds` (server and bridge) is the read the advisor needs: `bots.odds` is pure, so asking never changes
+the game.
 
 Adding a region end to end (outline → bake plan → bake → Atlas → arena → shared world): `docs/regions.md`; keep it in
 step when a stage changes.

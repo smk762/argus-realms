@@ -156,6 +156,13 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
             s.catch_up()
             return s.report(since)
 
+    @app.get("/api/solo/{sid}/odds")
+    def odds(sid: str) -> dict:
+        s = get(sid)
+        with s.lock:
+            s.catch_up()
+            return s.odds()
+
     @app.post("/api/solo/{sid}/looks")
     def looks(sid: str, body: Looks) -> dict:
         s = get(sid)

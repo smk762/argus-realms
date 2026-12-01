@@ -64,6 +64,8 @@
           <option value="shield">shield</option></select></label>
         <button id="pause">Pause</button>
         <button id="quit" title="End this game and start a new one">New game</button>
+        <button type="button" id="chat-open" aria-expanded="false" aria-controls="chat"
+          title="Give orders in plain words, on your own AI key (optional)">Chat</button>
       </section>
     </div>
 
@@ -99,6 +101,17 @@
         <div id="battle-views" class="buttons"><button data-view="recent">Recent</button><button data-view="mine">Mine</button><button id="news" title="The news from the last six game hours">News</button></div>
         <ul id="battles" class="small"></ul>
       </div>
+    </aside>
+
+    <!-- Optional chat (issue #59): loaded only when opened (chat/mount.js), on the player's own LLM key. -->
+    <aside id="chat" hidden aria-labelledby="chat-title">
+      <div class="row chat-head"><h2 id="chat-title">Chat</h2>
+        <button type="button" id="chat-close" aria-label="Close the chat">✕</button></div>
+      <p class="small chat-note">Give orders in plain words ("go destroy Jackal") or ask what to do next. It runs on
+        your own AI key: what you type, and what you can see of this game, go from this browser straight to the
+        provider you pick, and nowhere else. Free models may keep what you send. The game never needs the chat.</p>
+      <p id="chat-status" class="small" role="status"></p>
+      <div id="agent-app"></div>
     </aside>
 
     <footer id="bar">

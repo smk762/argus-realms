@@ -15,12 +15,16 @@ What goes in:
   q88 files (tiles/<id>/<style>/<z>/<x>/<y>.webp; tiles_webp.py, cached in arena/.cache/tiles), with the block's
   open sea painted in (sea_fill.py). Plain files on purpose: Pages doesn't serve HTTP range requests (no PMTiles).
   A region without its tiles here gets the placeholder basemap;
+- the optional chat (chat/, issue #59): the page's actions and network from arena/src/chat, the agent runtime from
+  arena/vendor/agentify-website (pinned; `scripts/vendor_agentify.py check`), and the network built and checked by
+  that runtime's own build_network.mjs (needs node). Nothing in it loads until the player opens the chat;
 - _headers with the CSP and cache rules for Cloudflare Pages.
 
 Needs the project venv (`make install`) and `npm ci` in arena/.
 """
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -50,6 +54,20 @@ ATLAS_SKIP = ("server", "backends", "templates", "cli.py", "__pycache__")
 
 MAPLIBRE = "https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl"
 BASEMAP = "https://tiles.openfreemap.org"
+AGENTIFY = HERE / "vendor" / "agentify-website"
+# The chat's LLM providers: the ones the runtime's settings panel offers (runtime/ui.js, openrouter-connect.js,
+# otari-connect.js). The player's browser calls them directly with the player's own key; nothing else is added, and no
+# third-party script, since any script on this origin could read the key.
+LLM_PROVIDERS = (
+    "https://openrouter.ai",
+    "https://otari.ai",
+    "https://api.otari.ai",
+    "https://eu.api.otari.ai",
+    "https://api.openai.com",
+    "https://api.anthropic.com",
+    "https://generativelanguage.googleapis.com",
+    "https://api.groq.com",
+)
 
 
 # -- page checks ---------------------------------------------------------------------------------
@@ -79,16 +97,42 @@ def check_page(html: str) -> None:
 BEACON = "https://static.cloudflareinsights.com"
 
 
+def _js_template(source: str, start: str) -> str:
+    """The text of a JS template literal that begins at `start` in `source`. Only a plain one (no ${...} and no
+    escapes, so its source is its value); anything else stops the build rather than hash the wrong text."""
+    i = source.find(start)
+    if i < 0:
+        sys.exit(f"agent runtime: {start!r} not found (did a re-sync change it?)")
+    i += len(start)
+    j = source.index("`", i)
+    text = source[i:j]
+    if "${" in text or "\\" in text:
+        sys.exit(f"agent runtime: {start!r} is not a plain template literal; hash it another way")
+    return text
+
+
+def runtime_style_hash() -> str:
+    """CSP hash of the one <style> the agent runtime injects (runtime/ui.js mountApp: BASE_CSS, which starts with
+    cruse-render.js's PRESENTATION_CSS). Hashing it keeps style-src free of 'unsafe-inline'; the runtime's few style=""
+    attributes stay blocked and chat.css stands in for them."""
+    rt = AGENTIFY / "runtime"
+    presentation = _js_template((rt / "cruse-render.js").read_text(), "export const PRESENTATION_CSS = `")
+    base = _js_template((rt / "ui.js").read_text(), "const BASE_CSS = PRESENTATION_CSS + `")
+    digest = hashlib.sha256((presentation + base).encode()).digest()
+    return f"'sha256-{base64.b64encode(digest).decode()}'"
+
+
 def headers() -> str:
     """Cloudflare Pages _headers. 'wasm-unsafe-eval' lets Pyodide compile its WebAssembly (it allows no JS eval);
-    the game runs in a same-origin module worker, MapLibre's tile worker from a blob: URL."""
+    the game runs in a same-origin module worker, MapLibre's tile worker from a blob: URL. The chat adds its LLM
+    providers to connect-src and its runtime's one <style> by hash."""
     csp = "; ".join(
         [
             "default-src 'self'",
             f"script-src 'self' {BEACON} 'wasm-unsafe-eval' {MAPLIBRE}.js",
-            f"style-src 'self' {MAPLIBRE}.css",
+            f"style-src 'self' {MAPLIBRE}.css {runtime_style_hash()}",
             f"img-src 'self' data: blob: {BASEMAP}",
-            f"connect-src 'self' {BASEMAP}",
+            f"connect-src 'self' {BASEMAP} {' '.join(LLM_PROVIDERS)}",
             "worker-src 'self' blob:",
             "child-src 'self' blob:",
             "font-src 'self'",
@@ -332,7 +376,8 @@ def build(out: Path, use_tiles: bool) -> None:
         shutil.rmtree(out)
     out.mkdir(parents=True)
     for p in SRC.iterdir():
-        shutil.copy2(p, out / p.name)
+        (shutil.copytree if p.is_dir() else shutil.copy2)(p, out / p.name)
+    add_chat(out / "chat")
     version_assets(out)
     (out / "vendor" / "dh").mkdir(parents=True)
     for f in DH_FILES:
@@ -392,6 +437,32 @@ def build(out: Path, use_tiles: bool) -> None:
     check_pages_limits(out, files)
 
 
+def add_chat(chat: Path) -> None:
+    """The chat's runtime (the pinned vendored copy) beside its actions, and its network built and checked by the
+    runtime's own build: realms.network.json, plus the discovery files and the action bridge it writes (the bridge
+    shares no actions; frame-ancestors 'none' keeps other sites from framing it)."""
+    import subprocess
+
+    sys.path.insert(0, str(HERE / "scripts"))
+    from vendor_agentify import problems
+
+    bad = problems()
+    if bad:
+        sys.exit("arena/vendor/agentify-website differs from its pin: " + "; ".join(bad))
+    shutil.copytree(AGENTIFY / "runtime", chat / "runtime")
+    node = shutil.which("node")
+    if node is None:
+        sys.exit("the chat's network is built with node (arena/vendor/agentify-website/scripts/build_network.mjs)")
+    build = AGENTIFY / "scripts" / "build_network.mjs"
+    r = subprocess.run(
+        [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0 or "WARNING" in r.stdout + r.stderr:
+        sys.exit(f"the chat's network failed its check:\n{r.stdout}{r.stderr}")
+
+
 def _version(out: Path, page: str, ref: str, asset: str) -> None:
     """Point `ref` in `page` at `asset?v=<content hash>`."""
     tag = hashlib.sha256((out / asset).read_bytes()).hexdigest()[:12]
@@ -406,6 +477,7 @@ def version_assets(out: Path) -> None:
     URL let a browser pair a new index.html with the last deploy's app.js. The worker first, so app.js's hash
     covers it."""
     _version(out, "app.js", 'new Worker("worker.mjs"', "worker.mjs")
+    _version(out, "app.js", 'import("./chat/mount.js")', "chat/mount.js")
     _version(out, "index.html", 'src="app.js"', "app.js")
     _version(out, "index.html", 'href="style.css"', "style.css")
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import h3
 
-from atlas_realms.bots import PERSONALITIES, Bot, decide
+from atlas_realms.bots import PERSONALITIES, Bot, decide, odds
 from atlas_realms.fog import fog_geojson
 from atlas_realms.news import STRAIT, digest, events_of
 from atlas_realms.rules.classes import CLASSES
@@ -172,6 +172,29 @@ class Session:
         w = self.world
         cities = {c: (h.name, h.tier or 1) for c, h in w.hexes.items()}
         return digest(self.events, self.names, HUMAN, since, w.tick, cities, self.desk)
+
+    def odds(self) -> dict:
+        """Your chances against every other unit on the map, as the engine would fight it: `win` attacking it where it
+        stands, `lost` the chance it wins outright attacking you where you stand. Read only: `bots.odds` is a pure,
+        memoised estimate on fixed dice, so asking never changes the game."""
+        w, t = self.world, self.t
+        me = w.units[HUMAN]
+        out = []
+        if me.on_map:
+            for u in sorted(w.units.values(), key=lambda u: u.id):
+                if u.user_id == HUMAN or not u.on_map:
+                    continue
+                out.append(
+                    {
+                        "user": u.user_id,
+                        "hex": u.hex,
+                        "hp": u.hp,
+                        "shield": u.shield_hp,
+                        "win": odds(w, me, u, t),
+                        "lost": odds(w, u, me, t),
+                    }
+                )
+        return {"tick": w.tick, "on_map": me.on_map, "shielded": me.shield_hp > 0, "odds": out}
 
     def set_look(self, look: str) -> None:
         if look not in SHIELD_LOOKS:
