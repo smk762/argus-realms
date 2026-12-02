@@ -181,6 +181,9 @@ class Arena:
             if c.tick_every is not None:
                 s.tick_every = c.tick_every
             return {"paused": s.paused, "tick_every": s.tick_every}
+        if verb == "odds":
+            s.catch_up(now)
+            return s.odds()
         if verb == "report":
             s.catch_up(now)
             try:

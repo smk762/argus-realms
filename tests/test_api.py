@@ -125,3 +125,9 @@ def test_world_health_is_alive_while_starting_but_not_ready(monkeypatch):
     assert r.status_code == 503 and r.json()["status"] == "starting"
     r = client.get("/health?checks=0")
     assert r.status_code == 200 and r.json()["status"] == "starting"
+
+
+def test_odds_route(client):
+    sid = client.post("/api/solo", json={}).json()["id"]
+    o = client.get(f"/api/solo/{sid}/odds").json()
+    assert set(o) == {"tick", "on_map", "shielded", "odds"}

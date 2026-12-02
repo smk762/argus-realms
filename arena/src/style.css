@@ -325,3 +325,18 @@ fieldset label { justify-content: flex-start; font-size: 13px; }
 @media (max-width: 380px) {
   .title-row h1 { display: none; } /* the clock and the toggles need the room */
 }
+
+/* The optional chat (chat/mount.js boots the agent runtime into #agent-app when it opens). Left of the map, under the
+   title chip; a full sheet on phones. */
+#chat {
+  position: absolute; top: calc(var(--dh-strip-h) + 92px); left: 10px; bottom: calc(var(--bar-h) + 20px);
+  width: min(400px, calc(100vw - 340px)); background: var(--panel); border-radius: 10px; box-sizing: border-box;
+  padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; z-index: 4; /* over the placeholder notice */
+}
+#chat[hidden] { display: none; }
+#chat h2 { font-size: 15px; margin: 0; }
+.chat-note { margin: 0; }
+#chat-status:empty { display: none; }
+@media (max-width: 760px) {
+  #chat { inset: calc(var(--dh-strip-h) + 6px) 6px 6px 6px; width: auto; z-index: 7; background: var(--bg); }
+}

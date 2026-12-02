@@ -1681,13 +1681,20 @@ function renameCity(title, h3, current) {
   input.select();
 }
 
-async function order(kind, payload = {}) {
-  if (!sid) return;
+// One path for every order: the panel's buttons and the chat (chat/actions.js, through arenaPage) both submit here,
+// so an order from the chat is the same request as the same order from the UI.
+async function submitOrder(kind, payload = {}) {
+  if (!sid) return { ok: false, reason: "No game is running." };
   try {
-    await api(`/api/solo/${sid}/orders`, { kind, payload });
+    return { ok: true, ...(await api(`/api/solo/${sid}/orders`, { kind, payload })) };
   } catch (e) {
-    toast(e.message);
+    return { ok: false, reason: e.message };
   }
+}
+
+async function order(kind, payload = {}) {
+  const r = await submitOrder(kind, payload);
+  if (!r.ok) toast(r.reason);
 }
 
 async function poll() {
@@ -1769,12 +1776,57 @@ async function begin(id) {
   const geo = await api(`/api/solo/${sid}/hexes`);
   hexes = new Map(geo.features.map((f) => [f.properties.h3, f]));
   $("panel").hidden = false;
+  wireChat();
   await save(true);
   renderAttribution();
   toast(TOUCH.matches
     ? "Tap a hex to move there. Tap one with units or a city, or long-press, for more."
     : "Click a hex to move there. Click one with units or a city, or right-click, for more.");
   poll();
+}
+
+// -- chat (optional) ----------------------------------------------------------------------------
+// Chat commands and advisors on the player's own LLM key (issue #59). Nothing loads, and nothing is sent anywhere,
+// until the player opens the chat: then chat/mount.js boots the vendored agent runtime. The game never needs it.
+// arenaPage is all the chat sees of the page: the player's own view (the same requests the panel makes) and the one
+// order path. Any script on this origin could do as much already; it adds no power, only a name.
+window.arenaPage = Object.freeze({
+  running: () => !!sid,
+  read: (verb, query = "") => api(`/api/solo/${sid}/${verb}${query}`),
+  order: submitOrder,
+  meta: () => meta,
+  region: () => manifest && { id: manifest.region.id, title: manifest.region.title },
+  labelsUrl: () => manifest && manifest.labels_url ? `${BASE}${manifest.labels_url}` : null,
+  hexes: () => hexes,
+  panTo: (h3) => { if (hexes && hexes.has(h3)) panTo(h3); },
+});
+
+let chatLoad = null;
+function openChat() {
+  const box = $("chat");
+  box.hidden = false;
+  $("chat-open").setAttribute("aria-expanded", "true");
+  if (!chatLoad) {
+    $("chat-status").textContent = "Loading the chat…";
+    chatLoad = import("./chat/mount.js").then((m) => m.mount()).catch((e) => {
+      chatLoad = null; // let the player try again
+      $("chat-status").textContent = `The chat couldn't load (${e.message}). The game works without it.`;
+    });
+  }
+}
+
+function closeChat() {
+  $("chat").hidden = true;
+  $("chat-open").setAttribute("aria-expanded", "false");
+  $("chat-open").focus();
+}
+
+function wireChat() {
+  $("chat-open").onclick = () => ($("chat").hidden ? openChat() : closeChat());
+  $("chat-close").onclick = closeChat;
+  // Back from "Connect with OpenRouter/Otari": the runtime finishes the sign-in when it boots, so boot it now.
+  const q = new URLSearchParams(location.search);
+  if (q.has("code") && q.has("state")) openChat();
 }
 
 function renderAttribution() {
