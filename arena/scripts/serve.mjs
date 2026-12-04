@@ -29,7 +29,8 @@ const rules = parseHeaders(await readFile(join(root, "_headers"), "utf8").catch(
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (process.env.SERVE_LOG) console.log(req.method, url.pathname, req.headers.range || "");
-  let path = normalize(decodeURIComponent(url.pathname));
+  let path;
+  try { path = normalize(decodeURIComponent(url.pathname)); } catch { res.writeHead(400).end(); return; } // a bad %-escape
   if (path.includes("..")) { res.writeHead(400).end(); return; }
   let file = join(root, path);
   try { if ((await stat(file)).isDirectory()) file = join(file, "index.html"); } catch { /* 404 below */ }
