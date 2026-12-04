@@ -220,6 +220,32 @@ def test_a_non_json_error_body_still_returns_the_status(monkeypatch, body, expec
     assert status == 502 and data["raw"].startswith(expected)
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"), [(b"<html>default backend</html>", {"raw": "<html>default backend</html>"}),
+                           (b"", {"raw": ""}), (b"[1, 2]", {"raw": [1, 2]}), (b'{"ok": true}', {"ok": True})],
+)  # fmt: skip
+def test_any_success_body_returns_a_dict(monkeypatch, body, expected):
+    import io
+
+    class Answer(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda url, timeout: Answer(body))
+    assert k8s.http_json("http://127.0.0.1:1/health") == (200, expected)
+
+
+def test_pin_writes_and_succeeds_outside_the_repo(monkeypatch, tmp_path, capsys):
+    import argparse
+
+    monkeypatch.setattr(k8s, "image_tag", lambda image, prefix="": f"{image}:{prefix}0123456789ab")
+    monkeypatch.setattr(k8s, "postgres_version", lambda: "16.16")
+    out = tmp_path / "pinned"
+    assert k8s.cmd_pin(argparse.Namespace(out=out, overlay=OVERLAY)) == 0
+    pinned = yaml.safe_load((out / "kustomization.yaml").read_text())
+    assert (out / pinned["resources"][0]).resolve() == OVERLAY.resolve()
+    assert str(out) in capsys.readouterr().out
+
+
 def test_a_failed_migration_fails_at_once_with_its_logs(monkeypatch):
     calls = []
 
