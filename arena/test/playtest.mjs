@@ -87,7 +87,8 @@ for (let i = 0; i < 6; i++) {
   await page.waitForTimeout(10_000);
   st = await state();
   me = st.units.find((u) => u.user_id === st.you);
-  if (me.on_map && !me.path) { // keep claiming: send it to the nearest open land
+  if (!me) check(false, `tick ${st.tick}: your unit is in the state`);
+  else if (me.on_map && !(me.path && me.path.length)) { // idle (no path, or an empty one): claim the nearest open land
     await page.evaluate(() => {
       const u = myUnit(), here = centreOf(u.hex);
       const open = lastState.hexes.filter((h) => h.zone === "land" && h.playable && h.owner === null);
@@ -101,7 +102,7 @@ for (let i = 0; i < 6; i++) {
 check(st.tick > first.tick + 100, `ticks advanced: ${first.tick} -> ${st.tick}`);
 check(owned(st) > owned(first), `territory changed: ${owned(first)} -> ${owned(st)} hexes owned`);
 check(st.players.some((p) => p.treasury !== first.players.find((q) => q.id === p.id).treasury), "coins changed (income, fees, loot)");
-check(st.units.some((u) => u.user_id !== st.you && u.hex !== first.units.find((v) => v.id === u.id).hex), "bots moved");
+check(st.units.some((u) => u.user_id !== st.you && u.hex !== first.units.find((v) => v.id === u.id)?.hex), "bots moved"); // a new unit counts
 await shot(page, "3-playing");
 
 // Battles and bounties: the battle log, and the paper's stories (bounties are paid to whoever kills a veteran bot).
