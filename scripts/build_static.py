@@ -8,6 +8,11 @@ var/tiles-areas/<area>`, see `make static`) into one directory any static host c
 `docs/index.html`, served at /docs/ (scripts/atlas_docs.py), and checks the Cloudflare Pages limits (25 MiB per file, 20,000 files). It
 refuses tiles whose bakes record another argus-atlas commit than the docs. Nothing here runs the game: the solo arena
 needs its server.
+
+The CSP goes into `_headers`, hashing the inline `<style>`s (the vendored `site/vendor/dh/` stylesheets are inlined
+into `index.html`); the page has no inline script (its logic is `site/app.js`), so a new third-party origin
+needs a CSP change here. MapLibre comes from cdnjs with SRI hashes: bump the hash with the version. The docs page's
+styles live in `site/docs/docs.css`, so it adds no CSP hash.
 """
 
 import argparse

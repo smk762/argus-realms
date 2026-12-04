@@ -32,6 +32,8 @@ hirer's land) or for protection (a truce). A bot works one mercenary or guard jo
 queue, and a start can be scheduled. While a contract is active, bot and hirer count as allied, and loot
 from the bot's kills is split evenly with the hirer. A mercenary's target can buy it off by offering
 outbid_factor x its contract (the old hirer is refunded what wasn't served). `buy_city` buys a bot's city.
+`hire`, `buy_city` and `repair` take an optional `max_price`, the price the player confirmed (`over_price`); both
+clients and the chat send it.
 
 Revenge: a `pursue` order chases another player's unit, re-pathing each tick it moves, until the
 target falls or leaves the map, or a move or cancel order replaces it.

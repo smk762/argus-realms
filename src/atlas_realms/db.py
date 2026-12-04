@@ -2,6 +2,8 @@
 
 Migrations are plain SQL files in `migrations/`, applied in name order, each in its own
 transaction, and recorded in `schema_migrations`. There is no down-migration: fix forward.
+
+h3-pg's function names differ from h3-py's: e.g. `h3_grid_disk` exists, but `h3_grid_ring` is `h3_grid_ring_unsafe`.
 """
 
 import os

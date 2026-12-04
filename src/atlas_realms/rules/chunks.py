@@ -5,6 +5,9 @@ argus-atlas itself so the game and the bake worker can never disagree about addr
 
 A hex is playable only once every chunk its outline touches is ready in every live style, so a
 hex near a chunk edge never shows half painted and half fog.
+
+argus-atlas's base install is pure Python; GDAL is only needed where bakes run (the GPU host), never on the game
+server.
 """
 
 from collections import Counter

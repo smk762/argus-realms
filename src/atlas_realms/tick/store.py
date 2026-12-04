@@ -1,6 +1,9 @@
 """Load the world from Postgres and write a tick's changes back.
 
 Only rows that changed are written. AI units (no user) are left alone until AI events exist.
+
+Unit floats are double precision in the DB because a replay must load exactly what the tick saved
+(`test_world_round_trips_exactly`).
 """
 
 import datetime as dt
