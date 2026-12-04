@@ -173,8 +173,11 @@ def test_the_record_catches_an_edited_extra_or_forbidden_file(atlas: Path, vendo
 
 
 def test_a_failed_import_leaves_the_previous_one_whole(atlas: Path, vendor: Path, monkeypatch) -> None:
-    ad.import_docs(atlas, "HEAD")
+    first = ad.import_docs(atlas, "HEAD")
     before = {p.relative_to(vendor): p.read_bytes() for p in vendor.rglob("*") if p.is_file()}
+    # The second import brings other content, so a part-written vendor dir can't pass for the old one.
+    (atlas / "README.md").write_text(README + "\nA new paragraph.\n")
+    _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "docs: more")
     calls, real = [], ad.sha256_hex
 
     def fail_on_third(data: bytes) -> str:
@@ -188,7 +191,24 @@ def test_a_failed_import_leaves_the_previous_one_whole(atlas: Path, vendor: Path
         ad.import_docs(atlas, "HEAD")
     assert {p.relative_to(vendor): p.read_bytes() for p in vendor.rglob("*") if p.is_file()} == before
     assert sorted(p.name for p in vendor.parent.iterdir() if p.name.startswith(".")) == []  # no half-written copy
-    ad.load_record(vendor)
+    assert ad.load_record(vendor)["atlas"]["commit"] == first["atlas"]["commit"]
+
+
+def test_a_failed_swap_puts_the_previous_import_back(atlas: Path, vendor: Path, monkeypatch) -> None:
+    ad.import_docs(atlas, "HEAD")
+    before = {p.relative_to(vendor): p.read_bytes() for p in vendor.rglob("*") if p.is_file()}
+    real = Path.rename
+
+    def refuse_the_new_copy(self: Path, target):
+        if self.name.endswith(".new"):
+            raise OSError("cross-device link")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse_the_new_copy)
+    with pytest.raises(OSError, match="cross-device"):
+        ad.import_docs(atlas, "HEAD")
+    assert {p.relative_to(vendor): p.read_bytes() for p in vendor.rglob("*") if p.is_file()} == before
+    assert sorted(p.name for p in vendor.parent.iterdir() if p.name.startswith(".")) == []
 
 
 # --- render ---------------------------------------------------------------------------------------------------
