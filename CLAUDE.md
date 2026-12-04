@@ -62,6 +62,7 @@ skip locally unless `ATLAS_REALMS_TEST_DSN` is set (`make test-db`).
 | An edited, extra or missing file in the vendored agent runtime (`arena/vendor/agentify-website/`), or the 1.5 MB LangChain bundle shipped | `tests/test_arena_chat.py::test_the_vendored_runtime_is_its_pin`, `::test_an_edited_extra_or_missing_vendored_file_is_caught`; `arena/build.py` refuses to build (`scripts/vendor_agentify.py check`) |
 | The chat opening more of the CSP than its LLM providers (`connect-src`) and its runtime's one `<style>` hash: no `'unsafe-inline'`, no third-party script (any script on the origin can read the player's key) | `tests/test_arena_chat.py::test_the_csp_adds_only_the_llm_providers_and_the_runtime_style_hash` |
 | The chat spending coins without the player's confirmation, an order from chat that differs from the same order from the UI, a name resolved to something not on the player's map, or a chat game that can't be replayed from its orders alone | CI `arena`: `arena/test/chat.test.mjs` (scripted model through the vendored runner, real rules in Pyodide) |
+| A coin-spending order (`hire`, `buy_city`, `repair`) charging more than the price the player confirmed, or the chat spending without a confirmed price | `tests/test_engine.py::test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed`, `::test_a_repair_never_charges_more_than_the_confirmed_fee` (`max_price`); CI `arena`: `arena/test/chat.test.mjs` |
 | The chat network failing upstream's check (`build_network.mjs`), or an odds read that changes the game | `arena/build.py` (`add_chat` fails on any error or warning); `tests/test_arena_bridge.py::test_odds_are_a_read_that_changes_nothing` |
 | Anything of the chat loading, or any request off the origin, before the player opens it with a key | **UNENFORCED** in CI: `arena/test/chat-look.mjs` checks it locally in Chromium |
 | A loading quote (`arena/src/quotes.json`) that isn't genuine and sourced | **UNENFORCED**: needs a human to check the source |
@@ -124,7 +125,9 @@ Bot services (everyone, paid in coins): `hire` a bot as mercenary (`merc_minutes
 target), guard (`guard_minutes`, patrols the hirer's land) or protection (`protect_minutes`, a truce). Contracts live
 in `World.contracts` (table `contracts`, ids assigned by the tick); an active one makes bot and hirer `allied`. One
 merc/guard job per bot at a time, the rest queue (a start can be scheduled); the merc's target buys it off at
-`outbid_factor` × its price. Jobs split kill loot evenly with the hirer. `buy_city` buys a bot's city. Prices:
+`outbid_factor` × its price. Jobs split kill loot evenly with the hirer. `buy_city` buys a bot's city. `hire`,
+`buy_city` and `repair` take an optional `max_price` (coins, as the state shows them): the price the player confirmed,
+which the engine refuses to exceed ("price changed"); both clients and the chat send it. Prices:
 `quote()`/`city_price()` = list × `price_factor()` (buyer's income vs the average, clamped), to push towards balance.
 
 Solo arena (the first playable mode; PvP on the shared Postgres world comes later and reuses the client):

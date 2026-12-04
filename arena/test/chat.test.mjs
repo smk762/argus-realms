@@ -241,6 +241,25 @@ test("the confirmation shows the engine's own prices, and refuses what can't be 
     /not one of your cities/);
 });
 
+test("a coin-spending order carries the price the player confirmed, and none goes without one", async () => {
+  const a = await arena();
+  const st = a.state();
+  const bot = st.players.find((p) => p.bot).id;
+  const hire = actions.ACTIONS.find((x) => x.name === "hire").execute;
+  const args = { bot, kind: "protect" };
+  const unconfirmed = await hire(args);
+  assert.equal(unconfirmed.ok, false);
+  assert.match(unconfirmed.reason, /not shown a price/);
+  assert.deepEqual(orders(a.calls), []);
+  await actions.reviewDetails("hire", args); // what mount.js's dialog does before the player confirms
+  await hire({ kind: "protect", bot }); // the same call, its arguments in another order
+  const price = st.bots_for_hire[bot].quotes.protect;
+  // The same order the hire dialog's button sends (app.js: { bot, kind, ...when(), max_price: price }).
+  assert.deepEqual(orders(a.calls), [{ kind: "hire", payload: { bot, kind: "protect", max_price: price } }]);
+  assert.equal((await hire(args)).ok, false, "one confirmation pays for one order");
+  assert.equal(orders(a.calls).length, 1);
+});
+
 test("an order the engine refuses comes back as a refusal, with its reason", async () => {
   await arena();
   const r = await actions.ACTIONS.find((x) => x.name === "move").execute({ to: "8f2830828052d25" });

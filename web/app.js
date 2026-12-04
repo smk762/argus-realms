@@ -1065,7 +1065,7 @@ function hexMenu(h3, point, force) {
   }
   const owner = st.players.find((p) => p.id === hex.owner);
   if (owner && owner.bot && st.city_prices[h3] != null) {
-    add(`Buy this city from ${owner.name} (${st.city_prices[h3].toFixed(1)} coins)`, () => order("buy_city", { hex: h3 }),
+    add(`Buy this city from ${owner.name} (${st.city_prices[h3].toFixed(1)} coins)`, () => order("buy_city", { hex: h3, max_price: st.city_prices[h3] }),
       you().treasury < st.city_prices[h3] ? "Not enough coins" : you().hexes >= st.hex_cap ? `At your ${st.hex_cap}-hex cap` : null);
   }
   for (const u of here) {
@@ -1075,7 +1075,7 @@ function hexMenu(h3, point, force) {
     add(`Besiege ${names.get(hex.owner)}'s city (garrison ${hex.garrison})`, () => order("move", { to: h3 }), shielded);
   }
   if (city) {
-    if (city.repair_cost > 0) add(`Repair (${city.repair_cost.toFixed(1)} coins)`, () => order("repair", { hex: h3 }));
+    if (city.repair_cost > 0) add(`Repair (${city.repair_cost.toFixed(1)} coins)`, () => order("repair", { hex: h3, max_price: city.repair_cost }));
     add("Rename…", () => {
       showTab("cities");
       const row = document.querySelector(`#cities li[data-h3="${h3}"] .rename`);
@@ -1215,7 +1215,7 @@ function openHire(bot) {
     b.disabled = me.treasury < price;
     if (b.disabled) b.title = "Not enough coins";
     b.onclick = () => {
-      const payload = { bot, kind, ...when() };
+      const payload = { bot, kind, ...when(), max_price: price }; // the engine refuses it if the price has moved
       if (kind === "merc" && target.value) payload.target = Number(target.value);
       if (hunting && kind === "merc") payload.offer = price;
       order("hire", payload);
@@ -1350,7 +1350,7 @@ function renderCities(st, names) {
   if (cost > 0) {
     const all = document.createElement("button");
     all.textContent = `Repair all (${cost.toFixed(1)})`;
-    all.onclick = () => { for (const c of st.cities) if (c.repair_cost > 0) order("repair", { hex: c.h3 }); };
+    all.onclick = () => { for (const c of st.cities) if (c.repair_cost > 0) order("repair", { hex: c.h3, max_price: c.repair_cost }); };
     summary.append(all);
   }
   if (renaming && st.cities.some((c) => c.h3 === renaming)) return;
@@ -1384,7 +1384,7 @@ function renderCities(st, names) {
     if (c.repair_cost > 0) {
       fix.hidden = false;
       fix.textContent = `Repair (${c.repair_cost.toFixed(1)})`;
-      fix.onclick = (e) => { e.stopPropagation(); order("repair", { hex: c.h3 }); };
+      fix.onclick = (e) => { e.stopPropagation(); order("repair", { hex: c.h3, max_price: c.repair_cost }); };
     }
     if (c.besieged_by) {
       siege.hidden = false;
