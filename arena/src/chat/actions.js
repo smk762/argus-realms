@@ -83,7 +83,14 @@ async function labels() {
   const url = p.labelsUrl();
   if (!url) return [];
   if (!labelCache || labelCache.url !== url) {
-    labelCache = { url, features: fetch(url).then((r) => (r.ok ? r.json() : { features: [] })).then((g) => g.features || []) };
+    // Only a good answer is kept: a failed or refused fetch is forgotten, so the next call tries again.
+    const entry = { url };
+    const forget = () => { if (labelCache === entry) labelCache = null; };
+    entry.features = fetch(url)
+      .then((r) => (r.ok ? r.json() : (forget(), { features: [] })))
+      .then((g) => g.features || [])
+      .catch((e) => { forget(); throw e; });
+    labelCache = entry;
   }
   return labelCache.features;
 }
@@ -194,8 +201,8 @@ async function getState() {
       nemesis: me.nemesis ? (me.nemesis.kind === "clan" ? `clan ${me.nemesis.id}` : names.get(me.nemesis.id)) : null,
       nemesis_change_in_min: mins(me.nemesis_ready_in),
       targeted_by: me.targeted_by.map((id) => names.get(id)),
-      unit: { ...unitView(unit, names, st), shield_max: unit.shield_max, shield_left_min: mins(unit.shield_left),
-        shield_ready_in_min: mins(unit.shield_ready_in), hunt_left_min: mins(unit.hunt_left) },
+      unit: unit ? { ...unitView(unit, names, st), shield_max: unit.shield_max, shield_left_min: mins(unit.shield_left),
+        shield_ready_in_min: mins(unit.shield_ready_in), hunt_left_min: mins(unit.hunt_left) } : null,
     },
     standing_on: st.capture,
     your_cities: st.cities.map((c) => ({
