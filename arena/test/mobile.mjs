@@ -93,24 +93,26 @@ for (const [name, opts] of [
       const me = myUnit(), box = document.getElementById("map").getBoundingClientRect();
       const ok = lastState.hexes.filter((h) => h.zone === "land" && h.playable && h.h3 !== me.hex)
         .map((h) => ({ h3: h.h3, p: map.project(centreOf(h.h3)) }))
-        .filter(({ p }) => p.x > 30 && p.x < innerWidth - 30 && p.y > 150 && p.y < innerHeight - 170);
+        .filter(({ p }) => p.x > 20 && p.x < innerWidth - 20 && p.y > 140 && p.y < innerHeight - 160); // the tap's bounds
       const t = ok[Math.floor(ok.length / 2)];
       return t && { x: box.left + t.p.x, y: box.top + t.p.y };
     });
-    const cdp = await ctx.newCDPSession(page);
-    const pt = [{ x: other.x, y: other.y }];
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
-    await page.waitForTimeout(800);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await page.waitForTimeout(300);
-    const menu = await page.evaluate(() => {
-      const el = document.querySelector("#ctx");
-      return el.hidden ? null : [...el.querySelectorAll("button")].map((b) => b.textContent.trim()).filter(Boolean);
-    });
-    check(!!(menu && menu.length), `${name}: long-press opens the hex menu (${menu ? menu.slice(0, 3).join(", ") : "nothing"})`);
-    await shot("longpress");
-    await page.evaluate(() => closeMenu());
-  }
+    if (other) {
+      const cdp = await ctx.newCDPSession(page);
+      const pt = [{ x: other.x, y: other.y }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pt });
+      await page.waitForTimeout(800);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.waitForTimeout(300);
+      const menu = await page.evaluate(() => {
+        const el = document.querySelector("#ctx");
+        return el.hidden ? null : [...el.querySelectorAll("button")].map((b) => b.textContent.trim()).filter(Boolean);
+      });
+      check(!!(menu && menu.length), `${name}: long-press opens the hex menu (${menu ? menu.slice(0, 3).join(", ") : "nothing"})`);
+      await shot("longpress");
+      await page.evaluate(() => closeMenu());
+    } else check(false, `${name}: no hex in view to long-press`);
+  } else check(false, `${name}: no open hex in view to test tap and long-press`);
 
   await page.tap("#sheet-toggle");
   await page.waitForTimeout(300);
