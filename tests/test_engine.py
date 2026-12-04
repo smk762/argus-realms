@@ -778,6 +778,40 @@ def test_buying_a_bots_city_pays_its_purse_and_moves_the_city():
     ).order_results == {131: "not a bot's city"}
 
 
+def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():
+    from atlas_realms.tick.engine import city_price, quote
+
+    w = services_world()
+    city = w.hexes[RING1[2]]
+    city.owner_id, city.owner_since_tick, city.garrison_hp = 2, 0, 30
+    guard = quote(w, 1, 2, "guard") / 1000
+    shown = round(guard, 1)  # what the state shows
+    buy = city_price(w, 1, city, w.tick) / 1000
+    out = step(w, [hire(1, 2, "guard", max_price=shown - 0.5),
+                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": buy - 1}, seq=130),
+                   hire(3, 2, "protect", 121, max_price="lots")])  # fmt: skip
+    assert out.order_results == {120: f"price changed: now {guard:.1f} coins",
+                                 130: f"price changed: now {buy:.1f} coins", 121: "bad max_price"}  # fmt: skip
+    assert out.world.contracts == {} and out.world.hexes[RING1[2]].owner_id == 2
+    assert not [e for e in out.ledger if e.amount < 0]  # nothing was charged
+    out = step(w, [hire(1, 2, "guard", max_price=shown),
+                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": round(buy, 1)}, seq=130)])  # fmt: skip
+    assert out.order_results == {120: "ok", 130: "ok"}  # the price as shown, rounded either way, goes through
+
+
+def test_a_repair_never_charges_more_than_the_confirmed_fee():
+    w = make_world()
+    add_player(w, 1, CENTRE)
+    city = w.hexes[RING1[0]]
+    city.owner_id, city.owner_since_tick, city.garrison_hp = 1, 0, 20
+    w.users[1].treasury = 10**6
+    full = (DEFAULT.city_garrison_hp - 20) * DEFAULT.fee_repair / 1000
+    over = Order(id=70, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full / 2}, seq=70)
+    assert step(w, [over]).order_results == {70: f"price changed: now {full:.1f} coins"}
+    ok = Order(id=71, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full}, seq=71)
+    assert step(w, [ok]).order_results == {71: "ok"}
+
+
 def test_the_leader_pays_more():
     from atlas_realms.tick.engine import quote
 

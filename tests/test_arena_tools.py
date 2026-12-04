@@ -196,6 +196,17 @@ def _sea_export(root: Path):
     return {"minzoom": 0, "maxzoom": 1, "chunk_zoom": 1, "ready_chunks": [[1, 0, 0]]}
 
 
+def test_push_pull_with_a_few_known_pixels_fills_with_their_colour():
+    """One known pixel in 1024² rounds to zero coverage by the coarsest level; the fill must still be its colour."""
+    import sea_fill
+
+    mask = PIL.new("L", (1024, 1024), 0)
+    mask.putpixel((5, 5), 255)
+    out = sea_fill._push_pull(PIL.new("RGB", (1024, 1024), (10, 60, 120)), mask)
+    assert out.getpixel((900, 900)) == (10, 60, 120)
+    assert all(hi - lo <= 8 for lo, hi in out.getextrema())  # no white blotches near the known pixel
+
+
 def test_sea_fill_leaves_chunks_that_are_neither_ready_nor_sea_alone(tmp_path):
     import sea_fill
 

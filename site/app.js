@@ -276,7 +276,8 @@
   function styleTip(a, name) {
     const b = (a.bake || {})[name];
     if (!b || !b.recipe?.length) return "";
-    return `${recipeOf(a, name)}, preset ${several(b.preset) || "none"}, ${b.lora?.length ? `LoRA ${several(b.lora)}` : "no LoRA"}`;
+    // Not recipeOf(): it already adds the preset when it differs, which would name it twice here.
+    return `Recipe ${several(b.recipe)}, preset ${several(b.preset) || "none"}, ${b.lora?.length ? `LoRA ${several(b.lora)}` : "no LoRA"}`;
   }
   function step(a, cmd, text, href, extra) {
     const li = el("li");

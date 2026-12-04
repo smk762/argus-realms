@@ -64,18 +64,22 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
         seen.pop(sid, None)
         owner.pop(sid, None)
 
-    def make_room(client: str) -> None:
+    def make_room(client: str, evict: bool = True) -> None:
         """Called under `lock`. A client at its quota gives up its own least recently used game. Then, if the store is
-        full, evict the longest-idle session, but never one still in use."""
+        full, evict the longest-idle session, but never one still in use. With `evict=False` it only checks that room
+        can be made (a 503 if not) and drops nothing, so a new game that never gets built costs no one a game."""
+        victims = []
         mine = [sid for sid, who in owner.items() if who == client]
         if len(mine) >= MAX_PER_CLIENT:
-            drop(min(mine, key=seen.__getitem__))
-        if len(sessions) < MAX_SESSIONS:
-            return
-        oldest = min(seen, key=seen.__getitem__)
-        if time.monotonic() - seen[oldest] < IDLE_SECONDS:
-            raise HTTPException(503, "the arena is full: try again later")
-        drop(oldest)
+            victims.append(min(mine, key=seen.__getitem__))
+        if len(sessions) - len(victims) >= MAX_SESSIONS:
+            oldest = min((sid for sid in seen if sid not in victims), key=seen.__getitem__)
+            if time.monotonic() - seen[oldest] < IDLE_SECONDS:
+                raise HTTPException(503, "the arena is full: try again later")
+            victims.append(oldest)
+        if evict:
+            for sid in victims:
+                drop(sid)
 
     @app.get("/api/manifest")
     def get_manifest() -> dict:
@@ -95,7 +99,7 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
             raise HTTPException(422, f"unknown region {body.region!r}")
         client = request.client.host if request.client else "?"  # behind a proxy, configure its forwarded headers
         with lock:
-            make_room(client)  # refuse before the expensive world build
+            make_room(client, evict=False)  # refuse before the expensive world build, but drop nothing yet
         if not builds.acquire(timeout=BUILD_WAIT):
             raise HTTPException(503, "the arena is busy: try again shortly")
         try:
@@ -107,7 +111,7 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
         )
         sid = secrets.token_urlsafe(9)
         with lock:
-            make_room(client)  # again: another request may have filled the store meanwhile
+            make_room(client)  # now make the room: another request may have filled the store meanwhile
             sessions[sid], seen[sid], owner[sid] = s, time.monotonic(), client
         return {"id": sid}
 

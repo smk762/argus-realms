@@ -83,7 +83,14 @@ async function labels() {
   const url = p.labelsUrl();
   if (!url) return [];
   if (!labelCache || labelCache.url !== url) {
-    labelCache = { url, features: fetch(url).then((r) => (r.ok ? r.json() : { features: [] })).then((g) => g.features || []) };
+    // Only a good answer is kept: a failed or refused fetch is forgotten, so the next call tries again.
+    const entry = { url };
+    const forget = () => { if (labelCache === entry) labelCache = null; };
+    entry.features = fetch(url)
+      .then((r) => (r.ok ? r.json() : (forget(), { features: [] })))
+      .then((g) => g.features || [])
+      .catch((e) => { forget(); throw e; });
+    labelCache = entry;
   }
   return labelCache.features;
 }
@@ -194,8 +201,8 @@ async function getState() {
       nemesis: me.nemesis ? (me.nemesis.kind === "clan" ? `clan ${me.nemesis.id}` : names.get(me.nemesis.id)) : null,
       nemesis_change_in_min: mins(me.nemesis_ready_in),
       targeted_by: me.targeted_by.map((id) => names.get(id)),
-      unit: { ...unitView(unit, names, st), shield_max: unit.shield_max, shield_left_min: mins(unit.shield_left),
-        shield_ready_in_min: mins(unit.shield_ready_in), hunt_left_min: mins(unit.hunt_left) },
+      unit: unit ? { ...unitView(unit, names, st), shield_max: unit.shield_max, shield_left_min: mins(unit.shield_left),
+        shield_ready_in_min: mins(unit.shield_ready_in), hunt_left_min: mins(unit.hunt_left) } : null,
     },
     standing_on: st.capture,
     your_cities: st.cities.map((c) => ({
@@ -417,23 +424,36 @@ export const ACTIONS = [
       kind: { type: "string", enum: ["merc", "guard", "protect"], description: "The service." },
       target: { ...USER, description: "For merc: the player id to hunt instead of the nemesis." },
     }, ["bot", "kind"]),
-    execute: (a) => submit("hire", { bot: a.bot, kind: a.kind, ...(a.kind === "merc" && a.target != null ? { target: a.target } : {}) }),
+    execute: (a) => paid("hire", a, { bot: a.bot, kind: a.kind, ...(a.kind === "merc" && a.target != null ? { target: a.target } : {}) }),
   },
   {
     name: "buy_city",
     effect: "irreversible",
     description: "Buy a bot's city, paying coins. Read the price with website_get_city_price first. The browser asks the player to confirm.",
     inputSchema: obj({ hex: H3 }),
-    execute: (a) => submit("buy_city", { hex: a.hex }),
+    execute: (a) => paid("buy_city", a, { hex: a.hex }),
   },
   {
     name: "repair",
     effect: "irreversible",
     description: "Repair one of the player's cities' garrison, paying its repair cost (see website_get_state). The browser asks the player to confirm.",
     inputSchema: obj({ hex: H3 }),
-    execute: (a) => submit("repair", { hex: a.hex }),
+    execute: (a) => paid("repair", a, { hex: a.hex }),
   },
 ];
+
+// The price each coin-spending call was confirmed at, by action and arguments: reviewDetails records what the dialog
+// shows, and the order carries it as max_price, so the engine refuses it rather than charge more ("price changed").
+const confirmed = new Map();
+const callKey = (action, args) => `${action} ${JSON.stringify(Object.entries(args || {}).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
+
+async function paid(action, args, payload) {
+  const key = callKey(action, args);
+  const price = confirmed.get(key);
+  confirmed.delete(key); // one confirmation, one order
+  if (price == null) return { ok: false, reason: "Nothing was spent: the player was not shown a price to confirm." };
+  return submit(action, { ...payload, max_price: price });
+}
 
 export function registerActions(actions) {
   for (const a of ACTIONS) actions.register(a);
@@ -451,6 +471,7 @@ export async function reviewDetails(action, args) {
     if (!q) return { refusal: `${names.get(args.bot) ?? `Player ${args.bot}`} is not a bot you can hire.` };
     const what = { merc: "Mercenary (15 min)", guard: "Guard (1 h)", protect: "Protection (24 h)" }[args.kind];
     const d = { Bot: names.get(args.bot), Service: what, Price: `${q.quotes[args.kind].toFixed(1)} coins`, "You have": coins };
+    confirmed.set(callKey(action, args), q.quotes[args.kind]);
     if (args.kind === "merc") {
       const n = me.nemesis && me.nemesis.kind === "user" ? names.get(me.nemesis.id) : null;
       d.Target = args.target != null ? names.get(args.target) ?? `Player ${args.target}` : n ? `${n} (your nemesis)` : "your nemesis";
@@ -463,12 +484,14 @@ export async function reviewDetails(action, args) {
     if (price == null) return { refusal: "That hex is not a bot's city, so it is not for sale." };
     const h = st.hexes.find((x) => x.h3 === args.hex);
     const named = (await places(st)).find((p) => p.h3 === args.hex);
+    confirmed.set(callKey(action, args), price);
     return { City: named ? named.name : args.hex, From: names.get(h.owner), Price: `${price.toFixed(1)} coins`, "You have": coins };
   }
   if (action === "repair") {
     const c = st.cities.find((x) => x.h3 === args.hex);
     if (!c) return { refusal: "That hex is not one of your cities." };
     if (!(c.repair_cost > 0)) return { refusal: `${c.name || "That city"}'s garrison is already full.` };
+    confirmed.set(callKey(action, args), c.repair_cost);
     return { City: c.name || args.hex, Garrison: `${c.garrison} / ${c.garrison_max}`, Fee: `${c.repair_cost.toFixed(1)} coins`, "You have": coins };
   }
   return {};

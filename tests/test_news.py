@@ -86,3 +86,12 @@ def test_a_real_story_with_no_drama_is_not_a_round_up():
 
     page = _edit([_story(0, "streak", head="quiet one")], lambda xs: xs[0])
     assert [s["headline"] for s in page] == ["quiet one"]
+
+
+def test_every_other_kind_leads_before_a_runner_up():
+    from atlas_realms.news import MAX_STORIES, _edit
+
+    leads = [_story(d, f, head=f) for d, f in ((20, "siege"), (18, "fight"), (16, "capture"), (10, "grab"))]
+    page = _edit([*leads, _story(5, "siege", head="runner-up")], lambda xs: xs[0])
+    heads = [s["headline"] for s in page]
+    assert len(heads) == MAX_STORIES and "grab" in heads and "runner-up" not in heads

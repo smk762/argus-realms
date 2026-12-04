@@ -203,7 +203,12 @@ def import_docs(repo: Path, ref: str) -> dict:
         shutil.rmtree(old, ignore_errors=True)
         if VENDOR.exists():
             VENDOR.rename(old)
-        new.rename(VENDOR)
+        try:
+            new.rename(VENDOR)
+        except BaseException:
+            if old.exists():
+                old.rename(VENDOR)  # put the previous import back before giving up
+            raise
         shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(new, ignore_errors=True)

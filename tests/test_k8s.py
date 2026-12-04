@@ -149,10 +149,18 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     db = policies["realms-db-ingress"]
     assert db["podSelector"]["matchLabels"] == {"cnpg.io/cluster": "realms-db"}
     sources = [peer for rule in db["ingress"] for peer in rule["from"]]
-    assert {"realms.dragonhound.dev/db-client": "true"} in [
-        p.get("podSelector", {}).get("matchLabels") for p in sources
+    # Exactly these peers, each fully specified: an extra one (`podSelector: {}`, a bare namespaceSelector, an ipBlock)
+    # or a loosened one would open Postgres to more pods.
+    allowed = [
+        {"podSelector": {"matchLabels": {"realms.dragonhound.dev/db-client": "true"}}},  # the db clients
+        {"podSelector": {"matchLabels": {"cnpg.io/cluster": "realms-db"}}},  # its own instances
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}},
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloudnative-pg"}},
+        },  # the operator
     ]
-    assert all("ipBlock" not in p for p in sources)
+    assert sources and all(p in allowed for p in sources), sources
+    assert allowed[0] in sources
     # Exactly the API, the workers and the migrate job carry the db-client label.
     clients = sorted(
         name
@@ -160,12 +168,39 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
         if tmpl["metadata"]["labels"].get("realms.dragonhound.dev/db-client") == "true"
     )
     assert clients == sorted(["realms-api", "realms-migrate", *(f"realms-tick-{r}" for r in k8s.read_regions())])
-    # No ingress rule and no Service selects a worker.
-    for p in policies.values():
+    # No ingress rule and no Service selects a worker, by whatever labels the worker pods carry.
+    workers = [tmpl["metadata"]["labels"] for name, tmpl in pod_specs() if name.startswith("realms-tick-")]
+    assert workers
+    for name, p in policies.items():
         if "Ingress" in p["policyTypes"] and p.get("ingress"):
-            assert p["podSelector"].get("matchLabels", {}).get("app.kubernetes.io/name") != "realms-tick"
+            assert not any(selects(p["podSelector"], labels) for labels in workers), name
     for s in of("Service"):
-        assert s["spec"]["selector"].get("app.kubernetes.io/name") != "realms-tick"
+        selector = s["spec"].get("selector")
+        assert not selector or not any(selects({"matchLabels": selector}, labels) for labels in workers), s
+
+
+def selects(selector: dict, labels: dict) -> bool:
+    """Whether a Kubernetes label selector matches a pod's labels (`{}` matches every pod)."""
+    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
+        return False
+    for e in selector.get("matchExpressions", []):
+        key, op, values = e["key"], e["operator"], e.get("values", [])
+        if not {"In": key in labels and labels[key] in values, "NotIn": labels.get(key) not in values,
+                "Exists": key in labels, "DoesNotExist": key not in labels}[op]:  # fmt: skip
+            return False
+    return True
+
+
+def test_the_selector_check_sees_every_way_to_select_a_worker():
+    worker = {"app.kubernetes.io/name": "realms-tick", "app.kubernetes.io/part-of": "atlas-realms"}
+    assert selects({}, worker)
+    assert selects({"matchLabels": {"app.kubernetes.io/part-of": "atlas-realms"}}, worker)
+    assert selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "Exists"}]}, worker)
+    assert selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In",
+                                          "values": ["realms-tick", "realms-api"]}]}, worker)  # fmt: skip
+    assert not selects({"matchLabels": {"app.kubernetes.io/name": "realms-api"}}, worker)
+    assert not selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "NotIn",
+                                              "values": ["realms-tick"]}]}, worker)  # fmt: skip
 
 
 def test_the_api_is_ready_only_on_health_and_alive_without_it():
@@ -218,6 +253,32 @@ def test_a_non_json_error_body_still_returns_the_status(monkeypatch, body, expec
     monkeypatch.setattr(k8s.urllib.request, "urlopen", refuse)
     status, data = k8s.http_json("http://127.0.0.1:1/health")
     assert status == 502 and data["raw"].startswith(expected)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), [(b"<html>default backend</html>", {"raw": "<html>default backend</html>"}),
+                           (b"", {"raw": ""}), (b"[1, 2]", {"raw": [1, 2]}), (b'{"ok": true}', {"ok": True})],
+)  # fmt: skip
+def test_any_success_body_returns_a_dict(monkeypatch, body, expected):
+    import io
+
+    class Answer(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda url, timeout: Answer(body))
+    assert k8s.http_json("http://127.0.0.1:1/health") == (200, expected)
+
+
+def test_pin_writes_and_succeeds_outside_the_repo(monkeypatch, tmp_path, capsys):
+    import argparse
+
+    monkeypatch.setattr(k8s, "image_tag", lambda image, prefix="": f"{image}:{prefix}0123456789ab")
+    monkeypatch.setattr(k8s, "postgres_version", lambda: "16.16")
+    out = tmp_path / "pinned"
+    assert k8s.cmd_pin(argparse.Namespace(out=out, overlay=OVERLAY)) == 0
+    pinned = yaml.safe_load((out / "kustomization.yaml").read_text())
+    assert (out / pinned["resources"][0]).resolve() == OVERLAY.resolve()
+    assert str(out) in capsys.readouterr().out
 
 
 def test_a_failed_migration_fails_at_once_with_its_logs(monkeypatch):

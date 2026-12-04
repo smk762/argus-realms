@@ -21,6 +21,7 @@ if (!painted.length) { console.log("placeholder build: no painted tiles to check
 const server = spawn("python3", ["-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", dist], { stdio: "ignore" });
 const problems = [];
 const tiles = new Map(); // url -> status
+const failures = []; // [url, status] of every failed response: a later 200 for the same URL doesn't hide it
 const perRegion = new Map(); // region -> tiles loaded
 let ranged = 0;
 try {
@@ -38,7 +39,9 @@ try {
       const hit = r.url().match(/\/tiles\/([a-z-]+)\/[a-z]+\/\d+\/\d+\/\d+\.webp$/);
       if (!hit) return;
       tiles.set(r.url(), r.status());
-      if (r.status() === 200) perRegion.set(hit[1], (perRegion.get(hit[1]) || 0) + 1);
+      if (r.status() !== 200) failures.push([r.url(), r.status()]);
+      // Credit a region only with what its own game loaded: every fresh page paints the default map first.
+      if (r.status() === 200 && switched && hit[1] === region.id) perRegion.set(hit[1], (perRegion.get(hit[1]) || 0) + 1);
       if (switched && hit[1] !== region.id) problems.push(`${region.id}: loaded another region's tile ${r.url()}`);
       if (r.headers()["content-type"] !== "image/webp") problems.push(`${r.url()}: ${r.headers()["content-type"]}`);
     });
@@ -63,7 +66,7 @@ try {
   server.kill();
 }
 const ok = [...tiles.values()].filter((s) => s === 200).length;
-const failed = [...tiles].filter(([, s]) => s !== 200);
+const failed = failures;
 console.log(`tiles: ${ok} loaded (${[...perRegion].map(([r, k]) => `${r} ${k}`).join(", ")}), ${failed.length} failed; requests with a Range header: ${ranged}`);
 for (const r of painted) if ((perRegion.get(r.id) || 0) < 20) problems.push(`${r.id}: only ${perRegion.get(r.id) || 0} tiles loaded`);
 if (failed.length) problems.push(`failed tiles: ${failed.slice(0, 5).map(([u, s]) => `${s} ${u}`).join(", ")}`);

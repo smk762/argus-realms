@@ -231,7 +231,9 @@ class _Tick:
             elif o.kind == "class":
                 results[o.id] = self._order_class(u, o.payload.get("class"))
             elif o.kind == "repair":
-                results[o.id] = self._order_repair(o.user_id, o.payload.get("hex"), o.payload.get("hp"))
+                results[o.id] = self._order_repair(
+                    o.user_id, o.payload.get("hex"), o.payload.get("hp"), o.payload.get("max_price")
+                )
             elif o.kind == "shield":
                 results[o.id] = self._order_shield(u, o.payload.get("on", True) is not False)
             elif o.kind == "shield_schedule":
@@ -241,7 +243,7 @@ class _Tick:
             elif o.kind == "cancel_contract":
                 results[o.id] = self._order_cancel_contract(o.user_id, o.payload.get("id"))
             elif o.kind == "buy_city":
-                results[o.id] = self._order_buy_city(o.user_id, o.payload.get("hex"))
+                results[o.id] = self._order_buy_city(o.user_id, o.payload.get("hex"), o.payload.get("max_price"))
             elif o.kind == "rename":
                 results[o.id] = self._order_rename(o.user_id, o.payload.get("hex"), o.payload.get("name"))
             elif not u.on_map:
@@ -276,7 +278,7 @@ class _Tick:
             else:
                 results[o.id] = "unknown order"
 
-    def _order_repair(self, user_id: int, cell, hp) -> str:
+    def _order_repair(self, user_id: int, cell, hp, max_price=None) -> str:
         """Restore a city's garrison at fee_repair per HP: as much as asked (default: full) and affordable."""
         h = self.w.hexes.get(str(cell))
         if h is None or h.owner_id != user_id:
@@ -297,6 +299,9 @@ class _Tick:
         afford = want if fee == 0 else min(want, self.w.users[user_id].treasury // fee)
         if afford <= 0:
             return "not enough coins"
+        refused = over_price(afford * fee, max_price)
+        if refused:
+            return refused
         if fee:
             self.charge(user_id, afford * fee, "repair")
         h.garrison_hp = (h.garrison_hp or 0) + afford
@@ -512,6 +517,9 @@ class _Tick:
         except (TypeError, ValueError, OverflowError):
             return "bad offer"
         price = max(quote(w, user_id, bot, kind, t), offer * 1000)
+        refused = over_price(price, p.get("max_price"))
+        if refused:
+            return refused
         start = p.get("start")
         if isinstance(start, int) and start > self.tick:
             c.start = start
@@ -545,7 +553,7 @@ class _Tick:
         self.out.ledger.append(_entry(user_id, c.price, "refund"))
         return "ok"
 
-    def _order_buy_city(self, user_id: int, cell) -> str:
+    def _order_buy_city(self, user_id: int, cell, max_price=None) -> str:
         w, t = self.w, self.t
         h = w.hexes.get(str(cell))
         if h is None or h.owner_id is None or not w.users[h.owner_id].bot:
@@ -555,6 +563,9 @@ class _Tick:
         if self.enemies_on(h.h3, h.owner_id):
             return "under siege"
         price = city_price(w, user_id, h, self.tick, t)
+        refused = over_price(price, max_price)
+        if refused:
+            return refused
         if not self.charge(user_id, price, "buy_city"):
             return "not enough coins"
         w.users[h.owner_id].treasury += price  # the bot's purse, which killing it loots
@@ -928,6 +939,21 @@ def service_base(w: World, bot: int, kind: str, t: Tunables = DEFAULT) -> float:
 def city_base(h: Hex, tick: int, t: Tunables = DEFAULT) -> float:
     """A bot city's list price in coins: hours of its income, at least city_price_min."""
     return max(t.city_price_min, hex_income_per_hour(h, tick, t) * t.city_price_hours)
+
+
+def over_price(price: int, max_price) -> str | None:
+    """Why an order that spends `price` milli-coins is refused under its optional `max_price`, else None.
+
+    `max_price` is the price the player confirmed, in coins as the state shows them (to 0.1), so half a step over is
+    still that price. Prices move with incomes and kills between the player's look and the tick that applies the
+    order; a coin-spending order that carries one never pays more than the player agreed to."""
+    if max_price is None:
+        return None
+    if isinstance(max_price, bool) or not isinstance(max_price, int | float) or not math.isfinite(max_price):
+        return "bad max_price"
+    if price > max_price * 1000 + 50:
+        return f"price changed: now {price / 1000:.1f} coins"
+    return None
 
 
 def quote(w: World, buyer: int, bot: int, kind: str, t: Tunables = DEFAULT) -> int:

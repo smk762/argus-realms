@@ -71,9 +71,10 @@ def _push_pull(rgb: Image.Image, mask: Image.Image, fallback: tuple[int, int, in
         cur = cur.resize((max(1, cur.width // 2), max(1, cur.height // 2)), Image.Resampling.BOX)
     levels.append(cur)
     out = cur.convert("RGBA")
-    # The coarsest level: anything still unknown gets the mean of what is known.
+    # The coarsest level: anything still unknown gets the mean of what is known, taken at full size. A sparse mask's
+    # coverage is down to an 8-bit 1 or 0 by now, and its un-premultiplied colour is then noise (white, or nothing).
     known = out.getchannel("A")
-    mean = tuple(round(v) for v in ImageStat.Stat(out.convert("RGB"), mask=known.point(lambda a: 255 if a else 0)).mean)
+    mean = tuple(round(v) for v in ImageStat.Stat(rgb.convert("RGB"), mask=mask.point(lambda a: 255 if a else 0)).mean)
     base = Image.new("RGB", out.size, mean)
     base.paste(out.convert("RGB"), mask=known)
     out = base

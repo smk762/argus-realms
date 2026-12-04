@@ -40,9 +40,13 @@ async function arena() {
   const me = st.units.find((u) => u.user_id === st.you);
   const spot = st.hexes.find((h) => h.playable && h.zone !== "water" && h.owner == null && h.h3 !== me.hex);
   const at = hexes.get(spot.h3).properties;
+  // And one on a hex of the map that is under the fog (not playable: its land isn't baked yet).
+  const fogged = st.hexes.find((h) => !h.playable && hexes.has(h.h3));
+  assert.ok(fogged, "the arena's map has a hex under the fog");
+  const fog = hexes.get(fogged.h3).properties;
   const labels = { type: "FeatureCollection", features: [
     { type: "Feature", properties: { name: PLACE, rank: 1 }, geometry: { type: "Point", coordinates: [at.lng, at.lat] } },
-    { type: "Feature", properties: { name: "Fogtown", rank: 1 }, geometry: { type: "Point", coordinates: [0, 0] } },
+    { type: "Feature", properties: { name: "Fogtown", rank: 1 }, geometry: { type: "Point", coordinates: [fog.lng, fog.lat] } },
   ] };
   // window.arenaPage as app.js defines it: reads are the panel's GETs, orders go down submitOrder's one path.
   globalThis.arenaPage = {
@@ -55,7 +59,7 @@ async function arena() {
     labelsUrl: () => `data:application/geo+json,${encodeURIComponent(JSON.stringify(labels))}`,
     hexes: () => hexes,
   };
-  return { call, calls, hexes, place: spot.h3, state: () => call("GET", "/api/solo/local/state") };
+  return { call, calls, hexes, place: spot.h3, fogged: fogged.h3, state: () => call("GET", "/api/solo/local/state") };
 }
 
 function registry() {
@@ -165,6 +169,48 @@ test("a name that matches nothing picks nothing and offers the nearest", async (
   assert.deepEqual([fog.places, fog.nearest], [[], []]);
 });
 
+test("a label on a hex under the fog is left out, and offered once the hex is playable", async () => {
+  const a = await arena();
+  const listCities = actions.ACTIONS.find((x) => x.name === "list_cities").execute;
+  assert.deepEqual((await listCities({ name: "Fogtown" })).places, []);
+  // The same label with the fog lifted from its hex: now it resolves, so the filter, not the label, hid it.
+  const read = globalThis.arenaPage.read;
+  globalThis.arenaPage.read = async (verb, query) => {
+    const r = await read(verb, query);
+    if (verb === "state") for (const h of r.hexes) if (h.h3 === a.fogged) h.playable = true;
+    return r;
+  };
+  assert.deepEqual((await listCities({ name: "Fogtown" })).places.map((p) => p.h3), [a.fogged]);
+});
+
+test("a label fetch that fails is tried again on the next call, not kept", async () => {
+  await arena();
+  const url = `${globalThis.arenaPage.labelsUrl()}#retry`; // a URL of its own, so no earlier test's cache answers
+  globalThis.arenaPage.labelsUrl = () => url;
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (...args) => (++calls === 1 ? Promise.reject(new TypeError("offline")) : real(...args));
+  try {
+    const listCities = actions.ACTIONS.find((x) => x.name === "list_cities").execute;
+    await assert.rejects(listCities({ name: PLACE }), /offline/);
+    assert.equal((await listCities({ name: PLACE })).places.length, 1);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("get_state reads a player with no unit as unit: null", async () => {
+  await arena();
+  const read = globalThis.arenaPage.read;
+  globalThis.arenaPage.read = async (verb, query) => {
+    const r = await read(verb, query);
+    if (verb === "state") r.units = r.units.filter((u) => u.user_id !== r.you);
+    return r;
+  };
+  const st = await actions.ACTIONS.find((x) => x.name === "get_state").execute({});
+  assert.equal(st.you.unit, null);
+});
+
 test("coins are never spent without the player: hidden without a confirmation, nothing sent on a decline", async () => {
   const a = await arena();
   const bot = a.state().players.find((p) => p.bot).id;
@@ -193,6 +239,25 @@ test("the confirmation shows the engine's own prices, and refuses what can't be 
   globalThis.document = { URL: `${BASE}/` };
   await assert.rejects(mount.review([{ action: "repair", origin: BASE, effect: "irreversible", arguments: { hex: a.place } }]),
     /not one of your cities/);
+});
+
+test("a coin-spending order carries the price the player confirmed, and none goes without one", async () => {
+  const a = await arena();
+  const st = a.state();
+  const bot = st.players.find((p) => p.bot).id;
+  const hire = actions.ACTIONS.find((x) => x.name === "hire").execute;
+  const args = { bot, kind: "protect" };
+  const unconfirmed = await hire(args);
+  assert.equal(unconfirmed.ok, false);
+  assert.match(unconfirmed.reason, /not shown a price/);
+  assert.deepEqual(orders(a.calls), []);
+  await actions.reviewDetails("hire", args); // what mount.js's dialog does before the player confirms
+  await hire({ kind: "protect", bot }); // the same call, its arguments in another order
+  const price = st.bots_for_hire[bot].quotes.protect;
+  // The same order the hire dialog's button sends (app.js: { bot, kind, ...when(), max_price: price }).
+  assert.deepEqual(orders(a.calls), [{ kind: "hire", payload: { bot, kind: "protect", max_price: price } }]);
+  assert.equal((await hire(args)).ok, false, "one confirmation pays for one order");
+  assert.equal(orders(a.calls).length, 1);
 });
 
 test("an order the engine refuses comes back as a refusal, with its reason", async () => {
