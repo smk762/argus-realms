@@ -23,6 +23,7 @@ workflow (``atlas-drift.yml``) flags when ``dev`` moves on.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import html
 import io
 import json
@@ -165,15 +166,13 @@ def local_image(src: str, doc_path: str) -> str | None:
 def image_text(data: bytes) -> str:
     """What an image says besides its pixels, for the opsec gate: its raw bytes as Latin-1 (EXIF and PNG text chunks
     are stored as plain text) plus the metadata Pillow decodes (compressed PNG text, EXIF strings)."""
-    parts = [data.decode("latin-1")]
-    try:
-        from PIL import Image
+    from PIL import Image
 
-        with Image.open(io.BytesIO(data)) as im:
-            parts += [str(v) for v in im.info.values() if isinstance(v, str | bytes)]
-            parts += [str(v) for v in im.getexif().values()]
-    except Exception:  # noqa: BLE001 - not an image Pillow reads: the raw bytes are still checked
-        pass
+    parts = [data.decode("latin-1")]
+    # Not an image Pillow can read (UnidentifiedImageError is an OSError) or bad metadata: the raw bytes still count.
+    with contextlib.suppress(OSError, ValueError, SyntaxError), Image.open(io.BytesIO(data)) as im:
+        parts += [str(v) for v in im.info.values() if isinstance(v, str | bytes)]
+        parts += [str(v) for v in im.getexif().values()]
     return "\n".join(parts)
 
 
