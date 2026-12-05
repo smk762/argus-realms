@@ -50,6 +50,8 @@ markers = ["slow: statistical checks that run many battles"]
 [tool.ruff]
 target-version = "py312"
 line-length = 120
+# scripts/ import each other (sys.path), so their modules are first-party wherever ruff is run from.
+src = [".", "src", "scripts"]
 extend-exclude = ["src/atlas_realms/_version.py"]
 
 [tool.ruff.lint]
