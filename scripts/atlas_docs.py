@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import io
 import json
 import os
 import posixpath
@@ -161,6 +162,21 @@ def local_image(src: str, doc_path: str) -> str | None:
     return path if path and re.fullmatch(r"docs/img/[\w.-]+", path) else None
 
 
+def image_text(data: bytes) -> str:
+    """What an image says besides its pixels, for the opsec gate: its raw bytes as Latin-1 (EXIF and PNG text chunks
+    are stored as plain text) plus the metadata Pillow decodes (compressed PNG text, EXIF strings)."""
+    parts = [data.decode("latin-1")]
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            parts += [str(v) for v in im.info.values() if isinstance(v, str | bytes)]
+            parts += [str(v) for v in im.getexif().values()]
+    except Exception:  # noqa: BLE001 - not an image Pillow reads: the raw bytes are still checked
+        pass
+    return "\n".join(parts)
+
+
 def import_docs(repo: Path, ref: str) -> dict:
     """Copy :data:`DOCS` and their images from *repo* at *ref* into :data:`VENDOR` and write the record."""
     commit = str(_git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}"))
@@ -179,7 +195,10 @@ def import_docs(repo: Path, ref: str) -> dict:
         for src in IMAGE_REF.findall(data.decode("utf-8")):
             path = local_image(src, doc.path)
             if path and path not in images:
-                images[path] = bytes(_git(repo, "show", f"{commit}:{path}", binary=True))
+                img = bytes(_git(repo, "show", f"{commit}:{path}", binary=True))
+                if found := opsec_findings(image_text(img)):
+                    raise DocsError(f"{path} at {commit[:7]} fails the opsec gate (its metadata): {found}")
+                images[path] = img
     version = atlas_version(repo, commit)
     # Written into a sibling and swapped in whole, record included: a failure part-way leaves the old import as it was.
     new = VENDOR.with_name(f".{VENDOR.name}.new")
@@ -243,7 +262,8 @@ def load_record(vendor: Path = VENDOR) -> dict:
         path = vendor / entry["as"]
         if not path.is_file() or sha256_hex(path.read_bytes()) != entry["sha256"]:
             raise DocsError(f"docs/atlas/{entry['as']} differs from its record: re-import instead of editing it")
-        if path.suffix == ".md" and (found := opsec_findings(path.read_text())):
+        text = path.read_text() if path.suffix == ".md" else image_text(path.read_bytes())
+        if found := opsec_findings(text):
             raise DocsError(f"docs/atlas/{entry['as']} fails the opsec gate: {found}")
     missing = [d.path for d in DOCS if d.path not in record["files"]]
     if missing:
@@ -288,6 +308,7 @@ NEW_TAB = '<span class="sr-only"> (opens in new tab)</span>'
 
 
 def _family(host: str) -> bool:
+    host = host.lower().removesuffix(".")  # DNS names are case-insensitive and may end in the root's dot
     return host == "dragonhound.dev" or host.endswith(".dragonhound.dev")
 
 
@@ -367,7 +388,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
             return to(by_path[path], frag), False
         if path:  # anything else in argus-atlas, pinned to the imported commit (GitHub redirects blob to tree)
             return f"{GITHUB}/blob/{commit}/{path}" + (f"#{frag}" if frag else ""), True
-        host = re.match(r"^https?://([^/:]+)", url)
+        host = re.match(r"^(?:https?:)?//([^/:?#]+)", url)  # protocol-relative `//host` leaves the site too
         return href, bool(host) and not _family(host.group(1))
 
     for doc, tokens, heads, titled in parsed:
@@ -411,7 +432,10 @@ def pypi_url(version: str) -> str:
 
 
 def external(href: str, text: str) -> str:
-    return f'<a href="{html.escape(href)}" target="_blank" rel="noopener noreferrer">{text}{NEW_TAB}</a>'
+    """An off-site link opening in a new tab. Both parts are escaped, and only https is allowed."""
+    if not href.startswith("https://"):
+        raise ValueError(f"not an https link: {href!r}")
+    return f'<a href="{html.escape(href)}" target="_blank" rel="noopener noreferrer">{html.escape(text)}{NEW_TAB}</a>'
 
 
 def page(record: dict, rendered: Rendered, strip: str) -> str:

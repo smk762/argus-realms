@@ -107,6 +107,7 @@ def test_import_refuses_a_doc_that_fails_the_opsec_gate(atlas: Path, vendor: Pat
     monkeypatch.setenv("OPSEC_DENYLIST", "Bake one map")
     with pytest.raises(ad.DocsError, match="an OPSEC_DENYLIST term"):
         ad.import_docs(atlas, "HEAD")
+    assert not vendor.exists()
 
     (atlas / "docs/cli.md").write_text("# CLI\n\nComfyUI on http://ExampleHost:8188\n")  # a fake machine name
     _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "host")
@@ -391,3 +392,59 @@ def test_realms_own_docs_and_bake_plans_pass_the_opsec_gate() -> None:
         if (hits := [f for f in ad.opsec_findings((root / p).read_text()) if "users.noreply.github.com" not in f])
     }
     assert found == {}
+
+
+# --- images are gated, links classified and escaped -----------------------------------------------------------
+
+
+def _png_with_text(key: str, value: str) -> bytes:
+    import io
+
+    from PIL import Image, PngImagePlugin
+
+    info = PngImagePlugin.PngInfo()
+    info.add_text(key, value, zip=True)  # compressed (zTXt): not in the raw bytes
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(buf, "PNG", pnginfo=info)
+    return buf.getvalue()
+
+
+def test_an_image_whose_metadata_fails_the_opsec_gate_is_refused(atlas: Path, vendor: Path) -> None:
+    (atlas / "docs/img/seam.png").write_bytes(_png_with_text("Source", "saved from /home/someone/bakes"))
+    _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "leaky image")
+    with pytest.raises(ad.DocsError, match=r"docs/img/seam.png at \w{7} fails the opsec gate \(its metadata\)"):
+        ad.import_docs(atlas, "HEAD")
+    assert not vendor.exists()
+
+
+def test_a_vendored_image_is_gated_on_check_too(atlas: Path, vendor: Path) -> None:
+    record = ad.import_docs(atlas, "HEAD")
+    leaky = b"png 192.168.1.20"
+    (vendor / "img/seam.png").write_bytes(leaky)
+    record["files"]["docs/img/seam.png"]["sha256"] = sha256_hex(leaky)
+    (vendor / "sync.json").write_text(json.dumps(record))
+    with pytest.raises(ad.DocsError, match="docs/atlas/img/seam.png fails the opsec gate"):
+        ad.load_record(vendor)
+
+
+def test_the_family_is_matched_as_a_dns_name() -> None:
+    assert ad._family("Dragonhound.dev") and ad._family("API.DRAGONHOUND.DEV") and ad._family("dragonhound.dev.")
+    assert not ad._family("evildragonhound.dev") and not ad._family("dragonhound.dev.evil")
+
+
+def test_a_protocol_relative_link_opens_off_site(atlas: Path, vendor: Path) -> None:
+    (atlas / "docs/cli.md").write_text(
+        "# CLI\n\n[mirror](//mirror.example.org/cli) and [home](//realms.dragonhound.dev)\n"
+    )
+    _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "links")
+    out = ad.render(ad.import_docs(atlas, "HEAD"), vendor).html
+    assert '<a href="//mirror.example.org/cli" target="_blank" rel="noopener noreferrer">mirror' + ad.NEW_TAB in out
+    assert '<a href="//realms.dragonhound.dev">home</a>' in out
+
+
+def test_an_external_link_escapes_its_text_and_takes_only_https() -> None:
+    out = ad.external("https://pypi.org/?a=1&b=2", "<b>argus</b> & co")
+    assert 'href="https://pypi.org/?a=1&amp;b=2"' in out and ">&lt;b&gt;argus&lt;/b&gt; &amp; co<" in out
+    for bad in ("javascript:alert(1)", "data:text/html,x", "http://pypi.org/"):
+        with pytest.raises(ValueError, match="not an https link"):
+            ad.external(bad, "x")
