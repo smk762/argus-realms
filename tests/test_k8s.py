@@ -1,6 +1,7 @@
 """The Kubernetes manifests (deploy/k8s/): what must hold without a cluster. CI's `k8s` job deploys them on kind and
 runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
+import copy
 import re
 import subprocess
 import sys
@@ -146,21 +147,7 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     policies = {p["metadata"]["name"]: p["spec"] for p in of("NetworkPolicy")}
     deny = policies["default-deny-ingress"]
     assert deny["podSelector"] == {} and deny["policyTypes"] == ["Ingress"] and "ingress" not in deny
-    db = policies["realms-db-ingress"]
-    assert db["podSelector"]["matchLabels"] == {"cnpg.io/cluster": "realms-db"}
-    sources = [peer for rule in db["ingress"] for peer in rule["from"]]
-    # Exactly these peers, each fully specified: an extra one (`podSelector: {}`, a bare namespaceSelector, an ipBlock)
-    # or a loosened one would open Postgres to more pods.
-    allowed = [
-        {"podSelector": {"matchLabels": {"realms.dragonhound.dev/db-client": "true"}}},  # the db clients
-        {"podSelector": {"matchLabels": {"cnpg.io/cluster": "realms-db"}}},  # its own instances
-        {
-            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}},
-            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloudnative-pg"}},
-        },  # the operator
-    ]
-    assert sources and all(p in allowed for p in sources), sources
-    assert allowed[0] in sources
+    assert db_ingress_problems(policies) == []
     # Exactly the API, the workers and the migrate job carry the db-client label.
     clients = sorted(
         name
@@ -177,6 +164,60 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     for s in of("Service"):
         selector = s["spec"].get("selector")
         assert not selector or not any(selects({"matchLabels": selector}, labels) for labels in workers), s
+
+
+DB_POD = {"cnpg.io/cluster": "realms-db"}  # the labels CNPG puts on the realms-db instances
+DB_PEERS = [
+    {"podSelector": {"matchLabels": {"realms.dragonhound.dev/db-client": "true"}}},  # the db clients
+    {"podSelector": {"matchLabels": DB_POD}},  # its own instances
+    {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloudnative-pg"}},
+    },  # the operator
+]
+
+
+def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
+    """What opens Postgres to more than the db clients, its own instances and the operator. NetworkPolicies add up,
+    so every policy that selects the database pods counts, not only `realms-db-ingress`; and a rule with an empty or
+    missing `from` admits every source."""
+    problems = []
+    if policies.get("realms-db-ingress", {}).get("podSelector", {}).get("matchLabels") != DB_POD:
+        problems.append("realms-db-ingress does not select the realms-db pods")
+    sources = []
+    for name, p in policies.items():
+        if "Ingress" not in p.get("policyTypes", []) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
+            continue
+        for rule in p["ingress"]:
+            if not rule.get("from"):
+                problems.append(f"{name}: an ingress rule without `from` admits every pod")
+            # Exactly these peers, each fully specified: an extra one (`podSelector: {}`, a bare namespaceSelector,
+            # an ipBlock) or a loosened one would open Postgres to more pods.
+            sources += rule.get("from") or []
+            problems += [
+                f"{name}: peer {peer} is not a db client" for peer in rule.get("from") or [] if peer not in DB_PEERS
+            ]
+    if DB_PEERS[0] not in sources:
+        problems.append("no policy lets the db clients reach Postgres")
+    return problems
+
+
+def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
+    policies = {p["metadata"]["name"]: p["spec"] for p in of("NetworkPolicy")}
+    assert db_ingress_problems(policies) == []
+    open_rule = copy.deepcopy(policies)
+    open_rule["realms-db-ingress"]["ingress"].append({"from": []})
+    assert db_ingress_problems(open_rule) == ["realms-db-ingress: an ingress rule without `from` admits every pod"]
+    for selector in ({}, {"matchLabels": DB_POD}):
+        extra = {
+            **policies,
+            "allow-all": {
+                "podSelector": selector,
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"podSelector": {}}]}],
+            },
+        }
+        assert db_ingress_problems(extra) == ["allow-all: peer {'podSelector': {}} is not a db client"], selector
 
 
 def selects(selector: dict, labels: dict) -> bool:

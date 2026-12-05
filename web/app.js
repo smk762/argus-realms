@@ -68,8 +68,16 @@ function initMap() {
   return new Promise((resolve) => map.on("load", resolve));
 }
 
+// The stored theme, if the manifest still has it; else the first (a renamed or removed style would hide every layer).
+function chosenStyle() {
+  const want = store.get("style");
+  const name = manifest.styles.some((s) => s.name === want) ? want : manifest.styles[0].name;
+  if (name !== want) store.set("style", name);
+  return name;
+}
+
 function addLayers() {
-  const chosen = store.get("style") || manifest.styles[0].name;
+  const chosen = chosenStyle();
   for (const s of manifest.styles) {
     map.addSource(`paint-${s.name}`, {
       type: "raster",
@@ -1532,7 +1540,7 @@ function wirePanel() {
   $("swap-go").onclick = () => order("class", { class: $("swap").value });
   const style = $("style");
   style.replaceChildren(...manifest.styles.map((s) => new Option(s.name, s.name)));
-  style.value = store.get("style") || manifest.styles[0].name;
+  style.value = chosenStyle();
   style.onchange = () => setStyle(style.value);
   $("speed").onchange = () => api(`/api/solo/${sid}/control`, { tick_every: Number($("speed").value) });
   $("pause").onclick = () => { autoPaused = false; setPaused(!(lastState && lastState.paused)); };

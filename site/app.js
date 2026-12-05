@@ -146,12 +146,15 @@
     if (!mask || mask.full.has(key)) return { data: await r.arrayBuffer() };
     const img = await createImageBitmap(await r.blob());
     const [z, x, y] = key.split("/").map(Number), s = 256 * 2 ** (mask.zoom - z);
-    const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
-    g.drawImage(img, 0, 0, 256, 256);
-    img.close();
-    g.globalCompositeOperation = "destination-in";
-    g.drawImage(mask.img, x * s - mask.x * 256, y * s - mask.y * 256, s, s, 0, 0, 256, 256);
-    return { data: c.transferToImageBitmap() };
+    try {
+      const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
+      g.drawImage(img, 0, 0, 256, 256);
+      g.globalCompositeOperation = "destination-in";
+      g.drawImage(mask.img, x * s - mask.x * 256, y * s - mask.y * 256, s, s, 0, 0, 256, 256);
+      return { data: c.transferToImageBitmap() };
+    } finally {
+      img.close(); // released on the error path too
+    }
   });
 
   // Place names (argus-atlas labels, from OSM): one GeoJSON per area, drawn above every style. Each chunk labels

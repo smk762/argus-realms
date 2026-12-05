@@ -100,6 +100,7 @@ npx wrangler@4 pages deploy dist/static --project-name=atlas-realms --branch=mai
 **Realms arena:**
 ```bash
 make arena                           # paints every region in arena/regions.json whose tiles are here
+make arena-painted                   # refuses the deploy if any listed region was left unpainted
 npx wrangler@4 pages deploy arena/dist --project-name=argus-realms --branch=main
 ```
 
