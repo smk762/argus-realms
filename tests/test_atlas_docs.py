@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import atlas_docs as ad  # noqa: E402
 import build_static as bs  # noqa: E402
-
 from atlas_realms.tiles import bake_summary  # noqa: E402
 
 COMMIT = "a" * 40
