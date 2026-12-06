@@ -268,7 +268,11 @@ def load_record(vendor: Path = VENDOR) -> dict:
     missing = [d.path for d in DOCS if d.path not in record["files"]]
     if missing:
         raise DocsError(f"sync.json lacks {', '.join(missing)}: re-import")
-    extra = sorted(p.name for p in vendor.glob("*.md") if p.name not in {e["as"] for e in record["files"].values()})
+    # Every file, images under img/ included: one the record doesn't name has no hash and never met the opsec gate.
+    named = {e["as"] for e in record["files"].values()} | {RECORD.name}
+    extra = sorted(
+        rel for f in vendor.rglob("*") if f.is_file() and (rel := f.relative_to(vendor).as_posix()) not in named
+    )
     if extra:
         raise DocsError(f"docs/atlas holds files its record doesn't name: {', '.join(extra)}")
     return record
