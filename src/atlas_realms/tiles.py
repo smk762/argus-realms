@@ -59,7 +59,7 @@ def bake_summary(jobs: list[dict]) -> dict:
     baked = [(j, j["bake"]) for j in jobs if j.get("bake")]
     bakes = [b for _, b in baked]
     params = [b.get("params") or {} for b in bakes]
-    seeds = [p["seed"] for p in params if isinstance(p.get("seed"), int)]
+    seeds = [s for p in params if isinstance(s := p.get("seed"), int) and not isinstance(s, bool)]  # True is an int
     builds = {
         (g.get("version"), g.get("commit"))
         for g in ((b.get("generator") or j.get("generator") or {}) for j, b in baked)
