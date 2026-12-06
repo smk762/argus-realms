@@ -133,9 +133,17 @@ def test_a_game_that_is_never_built_costs_the_client_none_of_its_games(client, m
     def broken(*args, **kwargs):
         raise HTTPException(503, "the arena is busy: try again shortly")
 
+    working = api.build_world
     monkeypatch.setattr(api, "build_world", broken)
     assert client.post("/api/solo", json={}).status_code == 503
     assert client.get(f"/api/solo/{first}/state").status_code == 200  # the client's game outlived the failed build
+
+    # The failed build held no slot: the retry builds, and the client still holds exactly one game (its quota).
+    monkeypatch.setattr(api, "build_world", working)
+    retry = client.post("/api/solo", json={})
+    assert retry.status_code == 200
+    assert client.get(f"/api/solo/{retry.json()['id']}/state").status_code == 200
+    assert client.get(f"/api/solo/{first}/state").status_code == 404  # one slot: the new game took the old one's
 
 
 def test_world_health_is_alive_while_starting_but_not_ready(monkeypatch):

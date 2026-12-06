@@ -1956,7 +1956,12 @@ function awayNow() {
   } else if (mode === "shield" && me.on_map && !me.shield && !me.shield_ready_in) {
     autoShielded = true;
     store.set("autoshielded", sid);
-    order("shield", { on: true });
+    submitOrder("shield", { on: true }).then((r) => {
+      if (r.ok) return;
+      autoShielded = false; // refused: there is no shield to drop when you're back
+      store.del("autoshielded");
+      toast(r.reason);
+    });
   }
 }
 
@@ -1979,8 +1984,11 @@ function backNow() {
   if (autoShielded) {
     autoShielded = false;
     store.del("autoshielded");
-    if ((myUnit() || {}).shield) order("shield", { on: false });
-    toast("Shield dropped: it was up while you were away");
+    // Only a shield that is actually up gets dropped and reported: the order may have been refused while you were away.
+    if ((myUnit() || {}).shield) {
+      order("shield", { on: false });
+      toast("Shield dropped: it was up while you were away");
+    }
   }
 }
 
