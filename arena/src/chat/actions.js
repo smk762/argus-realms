@@ -483,8 +483,9 @@ export async function reviewDetails(action, args) {
     const price = st.city_prices[args.hex];
     if (price == null) return { refusal: "That hex is not a bot's city, so it is not for sale." };
     const h = st.hexes.find((x) => x.h3 === args.hex);
-    const named = (await places(st)).find((p) => p.h3 === args.hex);
     confirmed.set(callKey(action, args), price);
+    // The label only names the city: a failed fetch shows its hex instead of blocking the purchase.
+    const named = (await places(st).catch(() => [])).find((p) => p.h3 === args.hex);
     return { City: named ? named.name : args.hex, From: names.get(h.owner), Price: `${price.toFixed(1)} coins`, "You have": coins };
   }
   if (action === "repair") {
