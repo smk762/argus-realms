@@ -25,6 +25,7 @@ import json
 import math
 import os
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -65,6 +66,9 @@ def fetch(url: str) -> bytes:
 
 
 def _fetch(url: str) -> bytes:
+    # The tile URL template comes from the TileJSON's reply, and urllib also opens file:// and ftp://: only https.
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise ValueError(f"refusing a non-https tile URL: {url!r}")
     req = urllib.request.Request(url, headers={"User-Agent": "atlas-realms sea mask"})
     for attempt in range(4):
         try:
