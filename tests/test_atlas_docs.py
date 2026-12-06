@@ -366,6 +366,26 @@ def test_heading_ids_are_unique_across_docs(atlas: Path, vendor: Path, monkeypat
     assert mine != "a-b-c" and html.count(f'href="#{mine}"') == 2  # both links reach doc a-b's "C"
 
 
+def test_a_github_url_cannot_climb_out_of_the_repo() -> None:
+    blob = f"{ad.GITHUB}/blob/dev"
+    assert ad.repo_path(f"{blob}/docs/cli.md", "README.md") == "docs/cli.md"
+    assert ad.repo_path(f"{blob}/docs/../README.md", "README.md") == "README.md"
+    for climb in (f"{blob}/../../x", f"{blob}/docs/../../x", f"https://raw.githubusercontent.com/{ad.REPO}/dev/../x"):
+        assert ad.repo_path(climb, "README.md") is None, climb
+
+
+def test_links_to_a_docs_title_and_its_namesakes_land_as_on_github(atlas: Path, vendor: Path, monkeypatch) -> None:
+    """GitHub: the H1 "Guide" is #guide and a later "Guide" heading #guide-1. Here the title carries the doc's id."""
+    docs = [ad.Doc("g", "docs/g.md", "Guide")]
+    vendor.mkdir(parents=True, exist_ok=True)
+    (vendor / "g.md").write_text("# Guide\n\n[top](#guide) [again](#guide-1)\n\n## Guide\n")
+    monkeypatch.setattr(ad, "DOCS", docs)
+    record = {"atlas": {"commit": COMMIT}, "files": {"docs/g.md": {"as": "g.md"}}}
+    html = ad.render(record, vendor).html
+    again = re.search(r'<h3 id="([^"]+)">Guide</h3>', html).group(1)
+    assert 'href="#g"' in html and f'href="#{again}"' in html, html
+
+
 def test_a_setext_title_is_not_doubled(atlas: Path, vendor: Path) -> None:
     (atlas / "docs/cli.md").write_text("CLI\n===\n\n## `argus-atlas dem`\n")
     _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "setext")

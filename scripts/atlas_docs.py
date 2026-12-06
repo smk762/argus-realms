@@ -150,11 +150,12 @@ def repo_path(href: str, doc_path: str) -> str | None:
     url = href.split("#", 1)[0].split("?", 1)[0]
     m = re.match(rf"^(?:https://raw\.githubusercontent\.com/{REPO}/[^/]+/|{GITHUB}/(?:blob|tree|raw)/[^/]+/)(.+)$", url)
     if m:
-        return m.group(1)
-    if not url or SCHEME.match(url) or url.startswith("/"):
+        path = posixpath.normpath(m.group(1))  # a URL's path climbs out of the repo with `..` just as a relative one
+    elif not url or SCHEME.match(url) or url.startswith("/"):
         return None
-    path = posixpath.normpath(posixpath.join(posixpath.dirname(doc_path), url))
-    return None if path == ".." or path.startswith("../") else path
+    else:
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(doc_path), url))
+    return None if path == ".." or path.startswith(("../", "/")) else path
 
 
 def local_image(src: str, doc_path: str) -> str | None:
@@ -355,6 +356,10 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
             if level == 1 and first:
                 anchor = doc.id  # the doc's own title names its section
                 titled = True
+                # GitHub still gives the title its slug, and counts it towards the -1, -2 of later namesakes.
+                base = slug(title)
+                seen[base] = seen.get(base, 0) + 1
+                assigned.setdefault((doc.id, base), anchor)
             else:
                 base = slug(title)
                 n = seen.get(base, 0)
