@@ -36,6 +36,7 @@ WEB = ROOT / "web"
 OUTLINE = ROOT / "data" / "nz_mainland.geojson"
 MAX_SESSIONS = 50
 IDLE_SECONDS = 30 * 60  # a session untouched this long may be evicted to make room for a new one
+SID_BYTES = 16  # a session id is the game's only key (see `created_by`), so it is unguessable
 MAX_PER_CLIENT = 3  # games one client address may hold: its oldest makes room for a new one, so no one fills the arena
 MAX_BUILDS = 2  # world builds running at once (each is CPU-heavy)
 BUILD_WAIT = 30.0  # seconds a new game waits for a build slot before a 503
@@ -47,7 +48,10 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
     manifest = json.loads((tiles / "manifest.json").read_text())
     sessions: dict[str, Session] = {}
     seen: dict[str, float] = {}  # sid -> last request (monotonic)
-    owner: dict[str, str] = {}  # sid -> the client address that created it
+    # The sid is the game's bearer capability (128 random bits): whoever holds it plays that game, from any address,
+    # since a phone changes address and players behind one NAT share one. The creating address only counts towards
+    # MAX_PER_CLIENT; it is not an owner and no route checks it.
+    created_by: dict[str, str] = {}  # sid -> the client address that created it
     lock = threading.Lock()  # the sync routes run in a threadpool
     builds = threading.BoundedSemaphore(MAX_BUILDS)
 
@@ -62,14 +66,14 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
     def drop(sid: str) -> None:
         sessions.pop(sid, None)
         seen.pop(sid, None)
-        owner.pop(sid, None)
+        created_by.pop(sid, None)
 
     def make_room(client: str, evict: bool = True) -> None:
         """Called under `lock`. A client at its quota gives up its own least recently used game. Then, if the store is
         full, evict the longest-idle session, but never one still in use. With `evict=False` it only checks that room
         can be made (a 503 if not) and drops nothing, so a new game that never gets built costs no one a game."""
         victims = []
-        mine = [sid for sid, who in owner.items() if who == client]
+        mine = [sid for sid, who in created_by.items() if who == client]
         if len(mine) >= MAX_PER_CLIENT:
             victims.append(min(mine, key=seen.__getitem__))
         if len(sessions) - len(victims) >= MAX_SESSIONS:
@@ -109,10 +113,10 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
         s = Session.new(
             world, body.name, body.unit_class, tuple(body.bots), body.subscriber, tick_every=body.tick_every
         )
-        sid = secrets.token_urlsafe(9)
+        sid = secrets.token_urlsafe(SID_BYTES)
         with lock:
             make_room(client)  # now make the room: another request may have filled the store meanwhile
-            sessions[sid], seen[sid], owner[sid] = s, time.monotonic(), client
+            sessions[sid], seen[sid], created_by[sid] = s, time.monotonic(), client
         return {"id": sid}
 
     @app.get("/api/solo/{sid}/hexes")
