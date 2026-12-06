@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,5 +38,30 @@ test("a _headers file with a header before any path fails at start with the line
     const code = await new Promise((ok) => server.on("exit", ok));
     assert.notEqual(code, 0);
     assert.match(err, new RegExp(`_headers ${why}`));
+  }
+});
+
+test("a name with \"..\" in it is served, and no request reaches outside the root", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "arena-serve-"));
+  writeFileSync(join(outside, "secret.txt"), "secret");
+  const root = join(outside, "dist");
+  mkdirSync(root);
+  writeFileSync(join(root, "chunk..v2.js"), "ok");
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const server = spawn(process.execPath, [serve, root, String(port)], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((ok, fail) => {
+      server.stdout.on("data", (d) => String(d).includes("arena:") && ok());
+      server.on("exit", (code) => fail(new Error(`serve.mjs exited with ${code}`)));
+    });
+    const r = await fetch(`http://127.0.0.1:${port}/chunk..v2.js`);
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "ok");
+    for (const climb of ["/%2E%2E%2Fsecret.txt", "/..%2Fsecret.txt", "/a/..%2F..%2Fsecret.txt"]) {
+      const res = await fetch(`http://127.0.0.1:${port}${climb}`);
+      assert.notEqual(await res.text(), "secret", climb);
+    }
+  } finally {
+    server.kill();
   }
 });

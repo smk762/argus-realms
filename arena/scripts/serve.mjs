@@ -3,7 +3,7 @@
 // so nothing that depends on range requests can pass here and fail live. Loopback only.   node scripts/serve.mjs dist [port]
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 
 const root = resolve(process.argv[2] || "dist");
 const port = Number(process.argv[3] || 8120);
@@ -33,8 +33,9 @@ createServer(async (req, res) => {
   if (process.env.SERVE_LOG) console.log(req.method, url.pathname, req.headers.range || "");
   let path;
   try { path = normalize(decodeURIComponent(url.pathname)); } catch { res.writeHead(400).end(); return; } // a bad %-escape
-  if (path.includes("..")) { res.writeHead(400).end(); return; }
   let file = join(root, path);
+  // A ".." segment can't climb out of an absolute path after normalize; check the result, not the name ("a..b.png").
+  if (file !== root && !file.startsWith(root + sep)) { res.writeHead(400).end(); return; }
   try { if ((await stat(file)).isDirectory()) file = join(file, "index.html"); } catch { /* 404 below */ }
   try {
     const body = await readFile(file);
