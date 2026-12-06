@@ -833,12 +833,16 @@ def test_a_repair_never_charges_more_than_the_confirmed_fee():
     city.owner_id, city.owner_since_tick, city.garrison_hp = 1, 0, 20
     w.users[1].treasury = 10**6
     full = (DEFAULT.city_garrison_hp - 20) * DEFAULT.fee_repair / 1000
+    paid = lambda out: -sum(e.amount for e in out.ledger if e.user_id == 1 and e.reason == "repair")  # noqa: E731
     over = Order(id=70, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full / 2}, seq=70)
-    assert step(w, [over]).order_results == {70: f"price changed: now {full:.1f} coins"}
+    out = step(w, [over])
+    assert out.order_results == {70: f"price changed: now {full:.1f} coins"}
+    assert paid(out) == 0 and out.world.hexes[RING1[0]].garrison_hp == 20  # refused: nothing charged, nothing mended
     ok = Order(id=71, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full}, seq=71)
     out = step(w, [ok])
     assert out.order_results == {71: "ok"}
-    assert -sum(e.amount for e in out.ledger if e.user_id == 1 and e.amount < 0) <= full * 1000
+    assert paid(out) == round(full * 1000)  # exactly the confirmed fee
+    assert out.world.hexes[RING1[0]].garrison_hp == DEFAULT.city_garrison_hp
 
 
 def test_the_leader_pays_more():
