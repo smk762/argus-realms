@@ -27,3 +27,16 @@ test("a malformed percent-escape is a 400, and the server keeps serving", async 
     server.kill();
   }
 });
+
+test("a _headers file with a header before any path fails at start with the line it can't read", async () => {
+  for (const [text, why] of [["  X-Bad: 1\n/*\n  X-Ok: 2\n", "line 1: a header before any path"], ["/*\n  no colon\n", "line 2: not Name: value"]]) {
+    const root = mkdtempSync(join(tmpdir(), "arena-serve-"));
+    writeFileSync(join(root, "_headers"), text);
+    const server = spawn(process.execPath, [serve, root, "0"], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    server.stderr.on("data", (d) => { err += d; });
+    const code = await new Promise((ok) => server.on("exit", ok));
+    assert.notEqual(code, 0);
+    assert.match(err, new RegExp(`_headers ${why}`));
+  }
+});
