@@ -166,6 +166,12 @@ def test_the_record_catches_an_edited_extra_or_forbidden_file(atlas: Path, vendo
     with pytest.raises(ad.DocsError, match="doesn't name: your-first-bake.md"):
         ad.load_record(vendor)
     (vendor / "your-first-bake.md").unlink()
+    (vendor / "img").mkdir(exist_ok=True)
+    (vendor / "img" / "stray.png").write_bytes(b"\x89PNG")  # an image dropped in by hand, or left by an older import
+    with pytest.raises(ad.DocsError, match="doesn't name: img/stray.png"):
+        ad.load_record(vendor)
+    (vendor / "img" / "stray.png").unlink()
+    ad.load_record(vendor)
     record["files"]["docs/your-first-bake.md"] = {"as": "cli.md", "sha256": record["files"]["docs/cli.md"]["sha256"]}
     (vendor / "sync.json").write_text(json.dumps(record))
     with pytest.raises(ad.DocsError, match="never imported"):

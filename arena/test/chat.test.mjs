@@ -199,6 +199,31 @@ test("a label fetch that fails is tried again on the next call, not kept", async
   }
 });
 
+test("a failed label fetch still lets the player confirm a city's price, named by its hex", async () => {
+  const a = await arena();
+  const bot = a.state().players.find((p) => p.bot).id;
+  const read = globalThis.arenaPage.read;
+  globalThis.arenaPage.read = async (verb, query) => { // a bot's city for sale on the player's map
+    const r = await read(verb, query);
+    if (verb === "state") {
+      r.city_prices = { ...r.city_prices, [a.place]: 12.3 };
+      for (const h of r.hexes) if (h.h3 === a.place) h.owner = bot;
+    }
+    return r;
+  };
+  const url = `${globalThis.arenaPage.labelsUrl()}#offline`; // a URL of its own, so no earlier test's cache answers
+  globalThis.arenaPage.labelsUrl = () => url;
+  const real = globalThis.fetch;
+  globalThis.fetch = () => Promise.reject(new TypeError("offline"));
+  try {
+    const d = await actions.reviewDetails("buy_city", { hex: a.place });
+    assert.equal(d.City, a.place);
+    assert.equal(d.Price, "12.3 coins");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("get_state reads a player with no unit as unit: null", async () => {
   await arena();
   const read = globalThis.arenaPage.read;
