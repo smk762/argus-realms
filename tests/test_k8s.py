@@ -47,9 +47,9 @@ def test_the_committed_regions_manifest_is_current():
 def test_every_region_is_an_arena_region_with_its_own_database_and_one_worker():
     regions = k8s.read_regions()
     assert len(regions) >= 2 and set(regions) <= set(load())
-    dbs = {d["metadata"]["labels"]["realms.dragonhound.dev/region"]: d["spec"] for d in of("Database")}
-    assert set(dbs) == set(regions)
-    for r, spec in dbs.items():
+    dbs = [(d["metadata"]["labels"]["realms.dragonhound.dev/region"], d["spec"]) for d in of("Database")]
+    assert sorted(r for r, _ in dbs) == sorted(regions)  # exactly one each: a second for a region fails too
+    for r, spec in dbs:
         assert spec["name"] == db_name(r) and spec["cluster"]["name"] == "realms-db"
         assert [e["name"] for e in spec["extensions"]] == list(k8s.EXTENSIONS)
         assert spec["databaseReclaimPolicy"] == "retain"  # deleting the resource never drops a world
