@@ -143,8 +143,31 @@ def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
     assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
 
 
+def by_name(policies: list[dict]) -> dict[str, dict]:
+    """NetworkPolicy specs by name. Policies are namespaced, so one name in two namespaces would let the later hide
+    the earlier from every check here: a reused name fails instead."""
+    names = [p["metadata"]["name"] for p in policies]
+    reused = sorted({n for n in names if names.count(n) > 1})
+    assert not reused, f"NetworkPolicy names used more than once: {reused}"
+    return {p["metadata"]["name"]: p["spec"] for p in policies}
+
+
+def policy_types(spec: dict) -> list[str]:
+    """A policy's types as Kubernetes reads them: left out, it is an Ingress policy (plus Egress with egress rules)."""
+    return spec.get("policyTypes") or ["Ingress", *(["Egress"] if spec.get("egress") else [])]
+
+
+def test_policy_types_default_as_kubernetes_does_and_a_reused_name_fails():
+    assert policy_types({"ingress": [{}]}) == ["Ingress"]
+    assert policy_types({"egress": [{}]}) == ["Ingress", "Egress"]
+    assert policy_types({"policyTypes": ["Egress"]}) == ["Egress"]
+    twice = [{"metadata": {"name": "a", "namespace": ns}, "spec": {}} for ns in ("x", "y")]
+    with pytest.raises(AssertionError, match="used more than once"):
+        by_name(twice)
+
+
 def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
-    policies = {p["metadata"]["name"]: p["spec"] for p in of("NetworkPolicy")}
+    policies = by_name(of("NetworkPolicy"))
     deny = policies["default-deny-ingress"]
     assert deny["podSelector"] == {} and deny["policyTypes"] == ["Ingress"] and "ingress" not in deny
     assert db_ingress_problems(policies) == []
@@ -159,7 +182,7 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     workers = [tmpl["metadata"]["labels"] for name, tmpl in pod_specs() if name.startswith("realms-tick-")]
     assert workers
     for name, p in policies.items():
-        if "Ingress" in p["policyTypes"] and p.get("ingress"):
+        if "Ingress" in policy_types(p) and p.get("ingress"):
             assert not any(selects(p["podSelector"], labels) for labels in workers), name
     for s in of("Service"):
         selector = s["spec"].get("selector")
@@ -186,7 +209,7 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
         problems.append("realms-db-ingress does not select the realms-db pods")
     sources = []
     for name, p in policies.items():
-        if "Ingress" not in p.get("policyTypes", []) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
+        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
             continue
         for rule in p["ingress"]:
             if not rule.get("from"):
@@ -203,7 +226,7 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
 
 
 def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
-    policies = {p["metadata"]["name"]: p["spec"] for p in of("NetworkPolicy")}
+    policies = by_name(of("NetworkPolicy"))
     assert db_ingress_problems(policies) == []
     open_rule = copy.deepcopy(policies)
     open_rule["realms-db-ingress"]["ingress"].append({"from": []})
@@ -218,6 +241,9 @@ def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
             },
         }
         assert db_ingress_problems(extra) == ["allow-all: peer {'podSelector': {}} is not a db client"], selector
+    # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
+    untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
+    assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
 
 
 def selects(selector: dict, labels: dict) -> bool:
@@ -249,9 +275,25 @@ def test_the_api_is_ready_only_on_health_and_alive_without_it():
     api = next(d for d in of("Deployment") if d["metadata"]["name"] == "realms-api")
     c = api["spec"]["template"]["spec"]["containers"][0]
     assert c["readinessProbe"]["httpGet"]["path"] == "/health"
-    assert "httpGet" not in c["livenessProbe"]
+    assert liveness_problems(c.get("livenessProbe")) == []
     hpa = of("HorizontalPodAutoscaler")[0]["spec"]
     assert hpa["scaleTargetRef"]["name"] == "realms-api" and hpa["maxReplicas"] > 1
+
+
+def liveness_problems(probe: dict | None) -> list[str]:
+    """Why a liveness probe would restart the API while the regions are still being prepared: missing, or reaching
+    /health by any route (httpGet, an exec'd curl, anything that names it)."""
+    if not probe:
+        return ["no livenessProbe"]
+    return ["the livenessProbe reaches /health"] if "/health" in yaml.safe_dump(probe) else []
+
+
+def test_the_liveness_check_catches_health_by_any_probe():
+    assert liveness_problems(None) == ["no livenessProbe"]
+    assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
+    for probe in ({"httpGet": {"path": "/health", "port": 8000}},
+                  {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
+        assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
 
 def test_the_db_image_tag_starts_with_its_postgres_version():
