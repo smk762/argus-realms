@@ -102,7 +102,9 @@ for (let i = 0; i < 6; i++) {
 check(st.tick > first.tick + 100, `ticks advanced: ${first.tick} -> ${st.tick}`);
 check(owned(st) > owned(first), `territory changed: ${owned(first)} -> ${owned(st)} hexes owned`);
 check(st.players.some((p) => p.treasury !== first.players.find((q) => q.id === p.id).treasury), "coins changed (income, fees, loot)");
-check(st.units.some((u) => u.user_id !== st.you && u.hex !== first.units.find((v) => v.id === u.id)?.hex), "bots moved"); // a new unit counts
+// Only bot units in both looks count: a unit that only spawned since has moved nowhere.
+const startHex = new Map(first.units.map((u) => [u.id, u.hex]));
+check(st.units.some((u) => u.user_id !== st.you && startHex.has(u.id) && u.hex !== startHex.get(u.id)), "bots moved");
 await shot(page, "3-playing");
 
 // Battles and bounties: the battle log, and the paper's stories (bounties are paid to whoever kills a veteran bot).
