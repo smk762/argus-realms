@@ -946,16 +946,26 @@ def city_base(h: Hex, tick: int, t: Tunables = DEFAULT) -> float:
 def over_price(price: int, max_price) -> str | None:
     """Why an order that spends `price` milli-coins is refused under its optional `max_price`, else None.
 
-    `max_price` is the price the player confirmed, in coins as the state shows them (to 0.1), so half a step over is
-    still that price. Prices move with incomes and kills between the player's look and the tick that applies the
-    order; a coin-spending order that carries one never pays more than the player agreed to."""
+    `max_price` is the price the player confirmed, in coins as the state shows them (`coins_shown`: to 0.1, rounded
+    up, so what is shown always covers the charge). Prices move with incomes and kills between the player's look and
+    the tick that applies the order; a coin-spending order that carries one never pays more than the player agreed to.
+    """
     if max_price is None:
         return None
-    if isinstance(max_price, bool) or not isinstance(max_price, int | float) or not math.isfinite(max_price):
+    if isinstance(max_price, bool) or not isinstance(max_price, int | float):
         return "bad max_price"
-    if price > max_price * 1000 + 50:
-        return f"price changed: now {price / 1000:.1f} coins"
+    if isinstance(max_price, float) and not math.isfinite(max_price):  # an int is finite, however long
+        return "bad max_price"
+    # Half a milli-coin for the float's own rounding (12.4 * 1000 may be 12399.999...). Python compares int and float
+    # exactly, so an int too big for a float is simply a high limit, not an OverflowError.
+    if price - 0.5 > max_price * 1000:
+        return f"price changed: now {coins_shown(price):.1f} coins"
     return None
+
+
+def coins_shown(milli: int) -> float:
+    """A price as the state shows it, and as the player confirms it in `max_price`: coins to 0.1, rounded up."""
+    return -(-milli // 100) / 10
 
 
 def quote(w: World, buyer: int, bot: int, kind: str, t: Tunables = DEFAULT) -> int:

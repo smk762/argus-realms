@@ -779,24 +779,51 @@ def test_buying_a_bots_city_pays_its_purse_and_moves_the_city():
 
 
 def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():
-    from atlas_realms.tick.engine import city_price, quote
+    from atlas_realms.tick.engine import city_price, coins_shown, quote
 
     w = services_world()
     city = w.hexes[RING1[2]]
     city.owner_id, city.owner_since_tick, city.garrison_hp = 2, 0, 30
-    guard = quote(w, 1, 2, "guard") / 1000
-    shown = round(guard, 1)  # what the state shows
-    buy = city_price(w, 1, city, w.tick) / 1000
-    out = step(w, [hire(1, 2, "guard", max_price=shown - 0.5),
-                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": buy - 1}, seq=130),
+    guard, buy = quote(w, 1, 2, "guard"), city_price(w, 1, city, w.tick + 1)  # as the next tick charges
+    out = step(w, [hire(1, 2, "guard", max_price=coins_shown(guard) - 0.5),
+                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": buy / 1000 - 1}, seq=130),
                    hire(3, 2, "protect", 121, max_price="lots")])  # fmt: skip
-    assert out.order_results == {120: f"price changed: now {guard:.1f} coins",
-                                 130: f"price changed: now {buy:.1f} coins", 121: "bad max_price"}  # fmt: skip
+    assert out.order_results == {120: f"price changed: now {coins_shown(guard):.1f} coins",
+                                 130: f"price changed: now {coins_shown(buy):.1f} coins", 121: "bad max_price"}  # fmt: skip
     assert out.world.contracts == {} and out.world.hexes[RING1[2]].owner_id == 2
     assert not [e for e in out.ledger if e.amount < 0]  # nothing was charged
-    out = step(w, [hire(1, 2, "guard", max_price=shown),
-                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": round(buy, 1)}, seq=130)])  # fmt: skip
-    assert out.order_results == {120: "ok", 130: "ok"}  # the price as shown, rounded either way, goes through
+    confirmed = {"hire_guard": coins_shown(guard), "buy_city": coins_shown(buy)}  # the prices as the state shows them
+    out = step(w, [hire(1, 2, "guard", max_price=confirmed["hire_guard"]),
+                   Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": confirmed["buy_city"]}, seq=130)])  # fmt: skip
+    assert out.order_results == {120: "ok", 130: "ok"}
+    paid = [e for e in out.ledger if e.user_id == 1 and e.amount < 0]
+    assert len(paid) == 2 and all(-e.amount <= max(confirmed.values()) * 1000 for e in paid)
+    assert -sum(e.amount for e in paid) <= sum(confirmed.values()) * 1000
+
+
+def test_a_confirmed_price_below_the_charge_is_refused_however_close():
+    from atlas_realms.tick.engine import over_price
+
+    assert over_price(12_340, 12.3) is not None  # 12.34 coins on a confirmed 12.3: the player never agreed to it
+    assert over_price(12_301, 12.3) is not None
+    assert over_price(12_300, 12.3) is None and over_price(12_340, 12.4) is None
+    assert over_price(12_340, float("inf")) == over_price(12_340, float("nan")) == "bad max_price"
+    assert over_price(12_340, True) == "bad max_price"
+
+
+def test_an_oversized_int_max_price_is_a_limit_not_an_overflow_error():
+    from atlas_realms.tick.engine import over_price
+
+    assert over_price(12_340, 10**400) is None  # JSON reads any int; too big for a float is still just a high limit
+    assert over_price(12_340, -(10**400)) is not None
+
+
+def test_the_state_shows_prices_rounded_up_so_the_shown_price_covers_the_charge():
+    from atlas_realms.tick.engine import coins_shown, over_price
+
+    assert coins_shown(12_340) == 12.4 and coins_shown(12_300) == 12.3 and coins_shown(1) == 0.1
+    assert over_price(12_340, coins_shown(12_340)) is None
+    assert over_price(12_340, 12.3) == "price changed: now 12.4 coins"
 
 
 def test_a_repair_never_charges_more_than_the_confirmed_fee():
@@ -809,7 +836,9 @@ def test_a_repair_never_charges_more_than_the_confirmed_fee():
     over = Order(id=70, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full / 2}, seq=70)
     assert step(w, [over]).order_results == {70: f"price changed: now {full:.1f} coins"}
     ok = Order(id=71, user_id=1, kind="repair", payload={"hex": RING1[0], "max_price": full}, seq=71)
-    assert step(w, [ok]).order_results == {71: "ok"}
+    out = step(w, [ok])
+    assert out.order_results == {71: "ok"}
+    assert -sum(e.amount for e in out.ledger if e.user_id == 1 and e.amount < 0) <= full * 1000
 
 
 def test_the_leader_pays_more():
