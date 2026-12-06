@@ -37,7 +37,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
         with:
           step: check
           prod-from: tag
@@ -45,7 +45,7 @@ jobs:
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - if: steps.plan.outputs.go == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0 # hatch-vcs derives the version from git
@@ -58,17 +58,17 @@ jobs:
           else echo "::notice::no data/tiles.lock.json: no tile set is published yet, nothing to deploy."; fi
 
       - if: steps.tiles.outputs.ready == 'true'
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
       - if: steps.tiles.outputs.ready == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: arena/package-lock.json
       - if: steps.tiles.outputs.ready == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: build/tiles
           key: tiles-${{ hashFiles('data/tiles.lock.json') }}
@@ -94,7 +94,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: atlas
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -107,7 +107,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: realms
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}

@@ -28,19 +28,26 @@ const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
 // Touch wording and long-press follow the input device, not the screen width: a coarse pointer without hover.
 const TOUCH = matchMedia("(pointer: coarse), (hover: none)");
 const worker = new Worker("worker.mjs", { type: "module" });
-const waiting = new Map();
-let nextId = 1, lastSave = 0;
+const waiting = new Map(); // request id -> { resolve, reject }
+let nextId = 1, lastSave = 0, engineDown = null;
+// A worker that errors or dies answers nothing more: every request still waiting, and every later one, fails with
+// this, so no await (poll's above all) hangs for ever.
+function engineStopped(why) {
+  engineDown = new Error(`The game engine stopped (${why || "unknown error"}): reload the page to carry on`);
+  for (const w of waiting.values()) w.reject(engineDown);
+  waiting.clear();
+}
 const ready = new Promise((resolve, reject) => {
   worker.onmessage = ({ data }) => {
     if (data.id !== undefined) {
       const w = waiting.get(data.id);
       waiting.delete(data.id);
-      if (w) w(JSON.parse(data.res));
+      if (w) w.resolve(JSON.parse(data.res));
     } else if (data.progress) loading(data.progress);
     else if (data.ready) { loading({ step: "ready" }); resolve(); }
-    else if (data.fatal) { loadFailed(data.fatal); reject(new Error(data.fatal)); }
+    else if (data.fatal) { loadFailed(data.fatal); reject(new Error(data.fatal)); engineStopped(data.fatal); }
   };
-  worker.onerror = (e) => { loadFailed(e.message); reject(e); };
+  worker.onerror = (e) => { loadFailed(e.message); reject(e); engineStopped(e.message); };
 });
 
 // -- loading card -------------------------------------------------------------------------------
@@ -129,9 +136,10 @@ async function quotes() {
 }
 
 function rpc(req) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    if (engineDown) { reject(engineDown); return; }
     const id = nextId++;
-    waiting.set(id, resolve);
+    waiting.set(id, { resolve, reject });
     worker.postMessage({ id, req: { ...req, now: Date.now() / 1000 } });
   });
 }
@@ -1602,6 +1610,13 @@ function renderBattles(st, names) {
   }));
 }
 
+// A name sent for a city shows until the tick has taken it: the state has it, or the order has a result (a refusal
+// puts the city's own name back), or a later order has one (results keep only the last few).
+function renameSettled(sent, c, st) {
+  if (sent.name === (c.name || "")) return true;
+  return sent.id != null && Object.keys(st.results).some((id) => Number(id) >= sent.id);
+}
+
 function renderCities(st, names) {
   const total = st.cities.reduce((a, c) => a + c.income_per_hour, 0);
   const cost = st.cities.reduce((a, c) => a + c.repair_cost, 0);
@@ -1625,8 +1640,8 @@ function renderCities(st, names) {
   // Unnamed cities are numbered in the order you took them, so the numbers don't shuffle as income changes.
   const number = new Map([...st.cities].sort((a, b) => a.since - b.since || (a.h3 < b.h3 ? -1 : 1)).map((c, i) => [c.h3, i + 1]));
   $("cities").replaceChildren(...st.cities.map((c) => {
-    if (sentNames.get(c.h3) === (c.name || "")) sentNames.delete(c.h3);
-    const name = sentNames.has(c.h3) ? sentNames.get(c.h3) : c.name;
+    if (sentNames.has(c.h3) && renameSettled(sentNames.get(c.h3), c, st)) sentNames.delete(c.h3);
+    const name = sentNames.has(c.h3) ? sentNames.get(c.h3).name : c.name;
     const li = document.createElement("li");
     li.innerHTML = `<div class="row"><span class="city-title"><strong class="city-name"></strong><button class="rename" title="Rename">✎</button></span><span class="small"></span></div>
       <div class="hp"><div></div><span></span></div>
@@ -1669,7 +1684,14 @@ function renameCity(title, h3, current) {
     if (done) return;
     done = true;
     const name = input.value.trim().replace(/\s+/g, " ");
-    if (save && name !== current) { sentNames.set(h3, name); order("rename", { hex: h3, name }); }
+    if (save && name !== current) {
+      const sent = { name, id: null }; // the order's id once the server has it
+      sentNames.set(h3, sent);
+      submitOrder("rename", { hex: h3, name }).then((r) => {
+        if (r.ok && r.id != null) sent.id = r.id;
+        else { if (sentNames.get(h3) === sent) sentNames.delete(h3); if (!r.ok) toast(r.reason); } // never sent
+      });
+    }
     renaming = null;
     if (lastState) renderCities(lastState, new Map(lastState.players.map((p) => [p.id, p.name])));
   };
@@ -1698,6 +1720,7 @@ async function order(kind, payload = {}) {
 }
 
 async function poll() {
+  let again = true;
   try {
     lastState = await api(`/api/solo/${sid}/state`);
     if (lastState.playable_hexes !== fogCount) {
@@ -1711,10 +1734,13 @@ async function poll() {
     updatePlayer(lastState);
     await save();
   } catch (e) {
-    if (String(e.message).startsWith("404")) { store.del("solo"); store.del(SAVE_KEY); location.reload(); return; }
-    toast(`Game: ${e.message}`);
+    if (String(e.message).startsWith("404")) { store.del("solo"); store.del(SAVE_KEY); location.reload(); again = false; }
+    else toast(`Game: ${e.message}`);
+  } finally {
+    // Whatever failed, the loop (and the save it drives) goes on, unless the page is reloading or the engine is gone
+    // (its toast, once, says to reload).
+    if (again && !engineDown) setTimeout(poll, POLL_MS);
   }
-  setTimeout(poll, POLL_MS);
 }
 
 // -- start -------------------------------------------------------------------------------------
@@ -2078,15 +2104,28 @@ async function main() {
   wirePanel();
   const blob = store.get(SAVE_KEY);
   if (blob) {
+    let r = null;
     try {
-      const r = await restore(blob);
-      if (r.region !== manifest.region.id) await showRegion(r.region);
-      await begin("local");
-      return;
+      r = await restore(blob);
     } catch (e) {
-      store.del(SAVE_KEY);
-      store.del("solo");
-      toast(e.message.startsWith("409") ? "Your saved game is from an older version of the rules: start a new one" : `Couldn't load the saved game: ${e.message}`);
+      // Only a save the rules refuse for good is dropped: another build or a missing map (409), or unreadable (422).
+      // Anything else (the engine failing, say) may pass, so the save stays for the next load.
+      const refused = /^(409|422) /.test(e.message);
+      if (refused) { store.del(SAVE_KEY); store.del("solo"); }
+      toast(e.message.startsWith("409") ? "Your saved game is from an older version of the rules: start a new one"
+        : refused ? `Couldn't load the saved game: ${e.message}`
+        : `Couldn't load the saved game (${e.message}): it is kept, reload to try again`);
+      if (!refused) return;
+    }
+    if (r) {
+      // The game is restored: a failure from here on (a region or the hexes not loading) never costs the save.
+      try {
+        if (r.region !== manifest.region.id) await showRegion(r.region);
+        await begin("local");
+      } catch (e) {
+        toast(`Couldn't open the saved game (${e.message}): it is kept, reload to try again`);
+      }
+      return;
     }
   }
   startDialog();

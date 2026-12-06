@@ -1350,6 +1350,13 @@ function renderBattles(st, names) {
   }));
 }
 
+// A name sent for a city shows until the tick has taken it: the state has it, or the order has a result (a refusal
+// puts the city's own name back), or a later order has one (results keep only the last few).
+function renameSettled(sent, c, st) {
+  if (sent.name === (c.name || "")) return true;
+  return sent.id != null && Object.keys(st.results).some((id) => Number(id) >= sent.id);
+}
+
 function renderCities(st, names) {
   const total = st.cities.reduce((a, c) => a + c.income_per_hour, 0);
   const cost = st.cities.reduce((a, c) => a + c.repair_cost, 0);
@@ -1373,8 +1380,8 @@ function renderCities(st, names) {
   // Unnamed cities are numbered in the order you took them, so the numbers don't shuffle as income changes.
   const number = new Map([...st.cities].sort((a, b) => a.since - b.since || (a.h3 < b.h3 ? -1 : 1)).map((c, i) => [c.h3, i + 1]));
   $("cities").replaceChildren(...st.cities.map((c) => {
-    if (sentNames.get(c.h3) === (c.name || "")) sentNames.delete(c.h3);
-    const name = sentNames.has(c.h3) ? sentNames.get(c.h3) : c.name;
+    if (sentNames.has(c.h3) && renameSettled(sentNames.get(c.h3), c, st)) sentNames.delete(c.h3);
+    const name = sentNames.has(c.h3) ? sentNames.get(c.h3).name : c.name;
     const li = document.createElement("li");
     li.innerHTML = `<div class="row"><span class="city-title"><strong class="city-name"></strong><button class="rename" title="Rename">✎</button></span><span class="small"></span></div>
       <div class="hp"><div></div><span></span></div>
@@ -1417,7 +1424,14 @@ function renameCity(title, h3, current) {
     if (done) return;
     done = true;
     const name = input.value.trim().replace(/\s+/g, " ");
-    if (save && name !== current) { sentNames.set(h3, name); order("rename", { hex: h3, name }); }
+    if (save && name !== current) {
+      const sent = { name, id: null }; // the order's id once the server has it
+      sentNames.set(h3, sent);
+      order("rename", { hex: h3, name }).then((r) => {
+        if (r && r.id != null) sent.id = r.id;
+        else if (sentNames.get(h3) === sent) sentNames.delete(h3); // never sent
+      });
+    }
     renaming = null;
     if (lastState) renderCities(lastState, new Map(lastState.players.map((p) => [p.id, p.name])));
   };
@@ -1430,11 +1444,12 @@ function renameCity(title, h3, current) {
 }
 
 async function order(kind, payload = {}) {
-  if (!sid) return;
+  if (!sid) return null;
   try {
-    await api(`/api/solo/${sid}/orders`, { kind, payload });
+    return await api(`/api/solo/${sid}/orders`, { kind, payload }); // { id }
   } catch (e) {
     toast(e.message);
+    return null;
   }
 }
 

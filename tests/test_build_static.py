@@ -57,3 +57,20 @@ def test_an_area_without_public_styles_or_no_areas_fails_before_anything_is_writ
     (tmp_path / "x" / "manifest.json").write_text(json.dumps({"styles": [{"name": "antique", "patron_only": True}]}))
     with pytest.raises(SystemExit, match="x: no public styles"):
         bs.check_sync(tmp_path, record, [{"id": "x"}])
+
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGES = ["site/index.html", "web/index.html", "arena/src/index.html"]
+EXTERNAL = re.compile(r"<(script|link)\b[^>]*?\b(?:src|href)=\"(https?:)?//[^\"]*\"[^>]*>", re.S)
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_every_off_origin_script_or_stylesheet_has_sri(page: str) -> None:
+    """A script or stylesheet from a CDN is checked against its hash, so a changed copy there never runs."""
+    missing = []
+    for m in EXTERNAL.finditer((ROOT / page).read_text()):
+        tag = m.group(0)
+        loads = m.group(1) == "script" or re.search(r"\brel=\"(stylesheet|preload|modulepreload)\"", tag)
+        if loads and "integrity=" not in tag:
+            missing.append(tag)
+    assert not missing, f"{page}: add integrity= (and crossorigin) to:\n" + "\n".join(missing)

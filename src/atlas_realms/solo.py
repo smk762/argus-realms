@@ -23,7 +23,8 @@ from atlas_realms.seed import land_cells, plan_hexes, ready_chunks
 from atlas_realms.tick.engine import (
     SERVICES,
     BattleRecord,
-    city_base,
+    city_price,
+    coins_shown,
     contract_ticks,
     flip_needed,
     garrison_max,
@@ -31,8 +32,8 @@ from atlas_realms.tick.engine import (
     hunt_left,
     nemesis_of,
     price_factor,
+    quote,
     run_tick,
-    service_base,
     shield_left,
     shield_ready_in,
 )
@@ -335,11 +336,11 @@ class Session:
         bots = {}
         for b in self.bots:
             bots[b.user_id] = {
-                "quotes": {k: round(service_base(w, b.user_id, k, t) * factor, 1) for k in SERVICES},
+                "quotes": {k: coins_shown(quote(w, HUMAN, b.user_id, k, t)) for k in SERVICES},
                 "free_in": free_at(b.user_id) - w.tick,  # minutes until a new job would start
             }
         city_prices = {
-            c: round(city_base(h, w.tick, t) * factor, 1)
+            c: coins_shown(city_price(w, HUMAN, h, w.tick + 1, t))  # at the tick that applies an order
             for c, h in w.hexes.items()
             if h.owner_id is not None and w.users[h.owner_id].bot
         }

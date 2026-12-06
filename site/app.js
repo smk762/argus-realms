@@ -98,15 +98,21 @@
   // Compact attribution opens when the basemap's credits arrive and folds into its (i) button on the first drag.
   // On a phone, where open it covers the bottom quarter of the map, it starts folded instead: the first time
   // MapLibre opens it, it is folded again before it is painted (so nothing shifts later). The (i) button opens it,
-  // and the credits line at the bottom of the map stays in view.
+  // and the credits line at the bottom of the map stays in view. Only MapLibre's own open is folded: once the player
+  // touches the control, whatever they open stays open.
   if (innerWidth <= 560) {
     const attrib = document.querySelector(".maplibregl-ctrl-attrib");
-    const fold = (_, seen) => {
-      if (!attrib.classList.contains("maplibregl-compact-show")) return;
+    const fold = () => {
+      if (!attrib.classList.contains("maplibregl-compact-show")) return false;
       attrib.classList.remove("maplibregl-compact-show");
-      seen?.disconnect();
+      return true;
     };
-    new MutationObserver(fold).observe(attrib, { attributes: true, attributeFilter: ["class"] });
+    if (!fold()) { // already open by now: folded, and nothing to watch for
+      const folder = new MutationObserver(() => { if (fold()) folder.disconnect(); });
+      folder.observe(attrib, { attributes: true, attributeFilter: ["class"] });
+      // Capture, so it stops before MapLibre's own click handler toggles the panel.
+      for (const ev of ["pointerdown", "keydown"]) attrib.addEventListener(ev, () => folder.disconnect(), { capture: true });
+    }
   }
   await new Promise((r) => map.on("load", r));
 

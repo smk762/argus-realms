@@ -41,6 +41,17 @@ def test_solo_session_flow(client):
     assert client.post(f"/api/solo/{sid}/control", json={"paused": True}).json()["paused"] is True
 
 
+def test_a_session_id_is_an_unguessable_bearer_key(client):
+    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits."""
+    import base64
+
+    sids = {client.post("/api/solo", json={}).json()["id"] for _ in range(2)}
+    assert len(sids) == 2
+    for sid in sids:
+        assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) * 8 >= 128
+    assert client.get("/api/solo/" + "A" * 22 + "/state").status_code == 404
+
+
 def test_bad_input(client):
     assert client.post("/api/solo", json={"unit_class": "wizard"}).status_code == 422
     assert client.post("/api/solo", json={"bots": ["nobody"]}).status_code == 422
