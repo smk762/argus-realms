@@ -21,12 +21,13 @@ if (!painted.length) { console.log("placeholder build: no painted tiles to check
 const server = spawn("python3", ["-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", dist], { stdio: "ignore" });
 const problems = [];
 const tiles = new Map(); // url -> status
-const failures = []; // [url, status] of every failed response: a later 200 for the same URL doesn't hide it
+const failures = []; // [url, status] of every failed tile, by status or in transport: a later 200 doesn't hide it
+const TILE = /\/tiles\/([a-z-]+)\/[a-z]+\/\d+\/\d+\/\d+\.webp$/;
 const perRegion = new Map(); // region -> tiles loaded
-let ranged = 0;
+let ranged = 0, browser;
 try {
   await new Promise((ok) => setTimeout(ok, 800));
-  const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
+  browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
   for (const region of painted) {
     const m = JSON.parse(readFileSync(join(dist, region.manifest), "utf8"));
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }); // no save from the last one
@@ -35,8 +36,10 @@ try {
     page.on("console", (msg) => { if (msg.type() === "error") problems.push(`${region.id} console: ${msg.text()}`); });
     page.on("pageerror", (e) => problems.push(`${region.id} page error: ${e.message}`));
     page.on("request", (r) => { if (r.headers().range) ranged++; });
+    // A reset, refused or aborted tile never gets a response: it is a failure too.
+    page.on("requestfailed", (r) => { if (TILE.test(r.url())) failures.push([r.url(), r.failure()?.errorText || "failed"]); });
     page.on("response", (r) => {
-      const hit = r.url().match(/\/tiles\/([a-z-]+)\/[a-z]+\/\d+\/\d+\/\d+\.webp$/);
+      const hit = r.url().match(TILE);
       if (!hit) return;
       tiles.set(r.url(), r.status());
       if (r.status() !== 200) failures.push([r.url(), r.status()]);
@@ -61,8 +64,8 @@ try {
     }
     await context.close();
   }
-  await browser.close();
 } finally {
+  await browser?.close(); // also when a wait times out, so no Chromium is left running
   server.kill();
 }
 const ok = [...tiles.values()].filter((s) => s === 200).length;

@@ -16,10 +16,12 @@ const TYPES = {
 // _headers: a path pattern line, then indented "Name: value" lines. "*" matches anything.
 function parseHeaders(text) {
   const rules = [];
-  for (const line of text.split("\n")) {
+  for (const [n, line] of text.split("\n").entries()) {
     if (!line.trim()) continue;
-    if (!/^\s/.test(line)) rules.push({ re: new RegExp(`^${line.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`), h: [] });
-    else { const i = line.indexOf(":"); rules.at(-1).h.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]); }
+    if (!/^\s/.test(line)) { rules.push({ re: new RegExp(`^${line.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`), h: [] }); continue; }
+    const i = line.indexOf(":");
+    if (!rules.length || i < 0) throw new Error(`_headers line ${n + 1}: ${!rules.length ? "a header before any path" : "not Name: value"}: ${line.trim()}`);
+    rules.at(-1).h.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
   }
   return rules;
 }
