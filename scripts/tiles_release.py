@@ -14,6 +14,7 @@ import json
 import shutil
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 from io import BytesIO
 from pathlib import Path
@@ -108,6 +109,8 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     archive = cache / record["asset"]
     if not archive.exists():
         url = f"{RELEASES}/{record['tag']}/{record['asset']}"
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:
+            sys.exit(f"refusing a non-http(s) URL: {url!r}")
         part = archive.with_name(archive.name + ".part")  # only a complete download takes the cache name
         try:
             with urllib.request.urlopen(url, timeout=60) as res, part.open("wb") as f:

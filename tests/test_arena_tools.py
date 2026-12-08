@@ -70,6 +70,15 @@ def test_stray_pngs_are_not_tiles(tmp_path):
 # -- build -----------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://cdn.jsdelivr.net/x.whl", "data:,x"])
+def test_a_wheel_download_opens_only_http_and_https(monkeypatch, url):
+    opened = []
+    monkeypatch.setattr(build.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError, match="non-http"):
+        build.download(url)
+    assert not opened
+
+
 def _regions(tmp_path: Path) -> list[dict]:
     regions = []
     for rid in ("north", "south"):

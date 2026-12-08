@@ -411,3 +411,12 @@ def test_no_worker_pod_is_a_clear_failure(monkeypatch):
     monkeypatch.setattr(k8s, "kubectl", lambda *a, **kw: "")
     with pytest.raises(SystemExit, match="no tick worker pod for region cook-strait"):
         k8s.worker_pods("cook-strait")
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/health", "data:,{}"])
+def test_http_json_opens_only_http_and_https(monkeypatch, url):
+    opened = []
+    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError, match="non-http"):
+        k8s.http_json(url)
+    assert not opened

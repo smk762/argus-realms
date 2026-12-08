@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -427,6 +428,8 @@ def json_body(raw: bytes) -> dict:
 
 
 def http_json(url: str) -> tuple[int, dict]:
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:
+        raise ValueError(f"refusing a non-http(s) URL: {url!r}")
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:
             return resp.status, json_body(resp.read())
