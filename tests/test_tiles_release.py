@@ -101,6 +101,16 @@ def test_an_interrupted_download_leaves_nothing_in_the_cache(tmp_path, monkeypat
     assert [p.name for p in cache.iterdir()] == [archive.name]
 
 
+def test_a_download_opens_only_http_and_https(tmp_path, monkeypatch):
+    _, _, lock = _packed(tmp_path)
+    opened = []
+    monkeypatch.setattr(tr.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(tr, "RELEASES", "file:///etc/passwd")
+    with pytest.raises(SystemExit, match="non-http"):
+        tr.fetch(AREAS, tmp_path / "restored", lock, tmp_path / "cache")
+    assert not opened
+
+
 def test_a_missing_area_or_region_is_refused(tmp_path):
     archive, _, lock = _packed(tmp_path)
     with pytest.raises(SystemExit, match="no tiles for: atlantis"):

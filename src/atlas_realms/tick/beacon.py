@@ -10,6 +10,7 @@ import http.client
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import structlog
@@ -35,7 +36,10 @@ class BeaconUnavailable(RuntimeError):
 
 def fetch(r: int, relay: str) -> Beacon | None:
     """Round `r` from one relay, or None if it isn't out yet or the reply doesn't check out."""
-    req = urllib.request.Request(f"{relay}/{CHAIN_HASH}/public/{r}", headers={"User-Agent": USER_AGENT})
+    url = f"{relay}/{CHAIN_HASH}/public/{r}"
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:
+        raise ValueError(f"refusing a non-http(s) relay: {relay!r}")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             body = json.load(resp)

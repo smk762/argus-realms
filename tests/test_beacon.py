@@ -121,3 +121,12 @@ def test_fetch_returns_none_when_reading_the_body_fails(monkeypatch, error):
 
     monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout: Resp())
     assert tb.fetch(ROUND, "https://relay") is None
+
+
+@pytest.mark.parametrize("relay", ["file:///etc/passwd", "ftp://relay", "data:,"])
+def test_fetch_opens_only_http_and_https_relays(monkeypatch, relay):
+    opened = []
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError, match="non-http"):
+        tb.fetch(ROUND, relay)
+    assert not opened

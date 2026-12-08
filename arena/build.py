@@ -31,6 +31,7 @@ import json
 import re
 import shutil
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -182,6 +183,13 @@ def _wheels(lock: dict) -> list[dict]:
     return [pkgs[n] for n in sorted(seen)]
 
 
+def download(url: str) -> bytes:
+    """The body at an https URL. urllib also opens file:, ftp: and data:, so anything else is refused."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"refusing a non-http(s) URL: {url!r}")
+    return urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - scheme checked above
+
+
 def copy_pyodide(dest: Path) -> list[str]:
     if not PYODIDE.exists():
         sys.exit("arena/node_modules/pyodide is missing: run `npm ci` in arena/")
@@ -196,7 +204,7 @@ def copy_pyodide(dest: Path) -> list[str]:
         if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != pkg["sha256"]:
             url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{pkg['file_name']}"
             print(f"  fetching {pkg['file_name']}")
-            data = urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - fixed https URL
+            data = download(url)
             if hashlib.sha256(data).hexdigest() != pkg["sha256"]:
                 sys.exit(f"{pkg['file_name']}: sha256 does not match pyodide-lock.json")
             cached.write_bytes(data)
