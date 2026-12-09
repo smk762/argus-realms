@@ -312,8 +312,29 @@ def kubectl(*args: str, **kw) -> str:
     return run("kubectl", *args, **kw)
 
 
+def _http_only_opener() -> urllib.request.OpenerDirector:
+    """build_opener's handlers minus file:, ftp: and data:, so a redirect cannot switch to those either."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_OPENER = _http_only_opener()
+
+
 def install_cnpg() -> None:
-    with urllib.request.urlopen(CNPG_URL, timeout=60) as resp:
+    if urllib.parse.urlsplit(CNPG_URL).scheme != "https":  # a pinned release manifest, fetched over TLS only
+        raise SystemExit(f"refusing a non-https CloudNativePG URL: {CNPG_URL!r}")
+    with _OPENER.open(CNPG_URL, timeout=60) as resp:
         manifest = resp.read()
     digest = hashlib.sha256(manifest).hexdigest()
     if digest != CNPG_SHA256:
@@ -431,7 +452,7 @@ def http_json(url: str) -> tuple[int, dict]:
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:
         raise ValueError(f"refusing a non-http(s) URL: {url!r}")
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with _OPENER.open(url, timeout=10) as resp:
             return resp.status, json_body(resp.read())
     except urllib.error.HTTPError as e:
         with e:
