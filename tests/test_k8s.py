@@ -333,7 +333,7 @@ def test_a_non_json_error_body_still_returns_the_status(monkeypatch, body, expec
     def refuse(url, timeout):
         raise urllib.error.HTTPError(url, 502, "Bad Gateway", {}, io.BytesIO(body))
 
-    monkeypatch.setattr(k8s.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(refuse))
     status, data = k8s.http_json("http://127.0.0.1:1/health")
     assert status == 502 and data["raw"].startswith(expected)
 
@@ -348,7 +348,7 @@ def test_any_success_body_returns_a_dict(monkeypatch, body, expected):
     class Answer(io.BytesIO):
         status = 200
 
-    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda url, timeout: Answer(body))
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda url, timeout: Answer(body)))
     assert k8s.http_json("http://127.0.0.1:1/health") == (200, expected)
 
 
@@ -416,7 +416,28 @@ def test_no_worker_pod_is_a_clear_failure(monkeypatch):
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/health", "data:,{}"])
 def test_http_json_opens_only_http_and_https(monkeypatch, url):
     opened = []
-    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda *a, **k: opened.append(a)))
     with pytest.raises(ValueError, match="non-http"):
         k8s.http_json(url)
+    assert not opened
+
+
+class _Opener:
+    def __init__(self, open_) -> None:  # noqa: ANN001
+        self.open = open_
+
+
+@pytest.mark.parametrize("scheme", ["file", "ftp", "data"])
+def test_the_opener_has_no_handler_for_other_schemes(scheme):
+    # http_json checks the URL it is given, but a redirect goes through the opener alone
+    assert scheme not in k8s._OPENER.handle_open
+
+
+def test_install_cnpg_fetches_only_over_https(monkeypatch):
+    opened = []
+    monkeypatch.setattr(k8s, "CNPG_URL", "file:///etc/hostname")
+    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda *a, **k: opened.append(a)), raising=False)
+    with pytest.raises(SystemExit, match="non-https"):
+        k8s.install_cnpg()
     assert not opened
