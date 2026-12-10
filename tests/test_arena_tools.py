@@ -70,6 +70,15 @@ def test_stray_pngs_are_not_tiles(tmp_path):
 # -- build -----------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://cdn.jsdelivr.net/x.whl", "data:,x"])
+def test_a_wheel_download_opens_only_http_and_https(monkeypatch, url):
+    opened = []
+    monkeypatch.setattr(build.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError, match="non-http"):
+        build.download(url)
+    assert not opened
+
+
 def _regions(tmp_path: Path) -> list[dict]:
     regions = []
     for rid in ("north", "south"):
@@ -129,3 +138,138 @@ def test_copying_tiles_again_replaces_the_previous_build(tmp_path, monkeypatch):
     (dest / "antique" / "9" / "1" / "1.webp").write_bytes(b"stale")
     assert build.copy_tiles(tiles, dest, manifest, outline) == first
     assert not (dest / "antique" / "9").exists()
+
+
+def test_fog_image_leaves_the_global_rng_alone():
+    import random
+
+    random.seed(1)
+    want = random.random()
+    random.seed(1)
+    sea_fog.fog_image([174.0, -42.0, 175.0, -41.0], width=64)
+    assert random.random() == want
+
+
+def test_fog_image_of_a_block_narrower_than_the_feather_is_all_fog():
+    png, _, _ = sea_fog.fog_image([174.0, -41.0, 174.01, -40.99], width=64)
+    import io
+
+    alpha = PIL.open(io.BytesIO(png)).convert("RGBA").getchannel("A")
+    assert alpha.getextrema()[0] > 0  # nowhere fully clear
+
+
+def test_sea_edges_skip_chunks_of_another_zoom():
+    # (8, 1, 0) read as a z10 chunk would face the missing (10, 2, 0) to its east.
+    ready = {(10, 0, 0), (8, 1, 0)}
+    assert list(sea_fog._sea_edges(ready, 10, (0, 0, 2, 0))) == [((0, 0), "e")]
+
+
+# -- sea_fill ----------------------------------------------------------------------------------------
+
+
+def test_push_pull_with_nothing_known_is_the_fallback():
+    import sea_fill
+
+    out = sea_fill._push_pull(PIL.new("RGB", (16, 16), (1, 2, 3)), PIL.new("L", (16, 16), 0), fallback=(10, 20, 30))
+    assert out.getcolors() == [(256, (10, 20, 30))]
+
+
+def test_a_one_pixel_ramp_is_its_start():
+    import sea_fill
+
+    assert sea_fill._ramp(1, 4, vertical=False).getcolors() == [(4, 255)]
+    assert sea_fill._ramp(1, 4, vertical=True).size == (4, 1)
+
+
+def test_levelling_keeps_the_painted_alpha():
+    import sea_fill
+
+    canvas = PIL.new("RGBA", (64, 64), (20, 60, 120, 128))
+    mask = PIL.new("L", (64, 64), 0)
+    out = sea_fill._level_painted_seams(canvas, mask, set(), (0, 0), 64)
+    assert out.getchannel("A").getextrema() == (128, 128)
+
+
+def _sea_export(root: Path):
+    """z0 chunks on a z1 grid: painted at (0, 0), sea at (1, 1), land not baked at (1, 0); (0, 1) baked in this style
+    only, so not ready."""
+    style = root / "antique"
+    for x, y, colour in ((0, 0, (20, 60, 120)), (0, 1, (200, 10, 10))):
+        p = style / "1" / str(x) / f"{y}.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        PIL.new("RGB", (256, 256), colour).save(p)
+    overview = PIL.new("RGBA", (256, 256), (0, 0, 0, 0))
+    overview.paste((200, 10, 10, 255), (0, 128, 128, 256))
+    (style / "0" / "0").mkdir(parents=True)
+    overview.save(style / "0" / "0" / "0.png")
+    return {"minzoom": 0, "maxzoom": 1, "chunk_zoom": 1, "ready_chunks": [[1, 0, 0]]}
+
+
+def test_push_pull_with_a_few_known_pixels_fills_with_their_colour():
+    """One known pixel in 1024² rounds to zero coverage by the coarsest level; the fill must still be its colour."""
+    import sea_fill
+
+    mask = PIL.new("L", (1024, 1024), 0)
+    mask.putpixel((5, 5), 255)
+    out = sea_fill._push_pull(PIL.new("RGB", (1024, 1024), (10, 60, 120)), mask)
+    assert out.getpixel((900, 900)) == (10, 60, 120)
+    assert all(hi - lo <= 8 for lo, hi in out.getextrema())  # no white blotches near the known pixel
+
+
+def test_sea_fill_leaves_chunks_that_are_neither_ready_nor_sea_alone(tmp_path):
+    import sea_fill
+
+    manifest = _sea_export(tmp_path / "tiles")
+    r = sea_fill.fill(tmp_path / "tiles", "antique", manifest, {(1, 1, 1)}, "#143c78", tmp_path / "out")
+    z1, src = tmp_path / "out" / "antique" / "1", tmp_path / "tiles" / "antique" / "1"
+    assert not (z1 / "1" / "0.png").exists()  # unbaked land: no fake sea
+    assert (z1 / "0" / "1.png").read_bytes() == (src / "0" / "1.png").read_bytes()
+    assert PIL.open(z1 / "1" / "1.png").convert("RGBA").getchannel("A").getextrema() == (255, 255)
+    top = PIL.open(tmp_path / "out" / "antique" / "0" / "0" / "0.png").convert("RGBA")
+    assert top.getpixel((64, 192)) == (200, 10, 10, 255)  # as exported
+    assert top.getpixel((192, 64))[3] == 0
+    assert top.getpixel((64, 64))[3] == top.getpixel((192, 192))[3] == 255
+    assert r["tiles_written"] == 3
+
+
+@pytest.mark.parametrize("out", ["tiles", "link", "tiles/antique"])
+def test_sea_fill_refuses_to_write_over_its_source(tmp_path, out):
+    import sea_fill
+
+    manifest = _sea_export(tmp_path / "tiles")
+    (tmp_path / "link").symlink_to(tmp_path / "tiles")
+
+    def snapshot() -> dict:  # contents and mtimes, not just names: a tile rewritten in place keeps its path
+        return {
+            p: (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted((tmp_path / "tiles").rglob("*")) if p.is_file()
+        }
+
+    before = snapshot()
+    with pytest.raises(ValueError, match="overlaps"):
+        sea_fill.fill(tmp_path / "tiles", "antique", manifest, {(1, 1, 1)}, "#143c78", tmp_path / out)
+    assert snapshot() == before
+
+
+# -- scripts/zoom_continuity.py ----------------------------------------------------------------------
+
+
+def test_zoom_continuity_compares_only_pixels_opaque_in_both(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import zoom_continuity
+
+    def tile(z, x, y, im):
+        p = tmp_path / str(z) / str(x) / f"{y}.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        im.save(p)
+
+    for x in (0, 1):
+        for y in (0, 1):
+            tile(1, x, y, PIL.new("RGBA", (256, 256), (20, 60, 120, 255)))
+    parent = PIL.new("RGBA", (256, 256), (255, 0, 0, 128))  # a fringe whose colour means nothing
+    parent.paste((20, 60, 120, 255), (0, 0, 128, 256))
+    tile(0, 0, 0, parent)
+    got = zoom_continuity.compare(tmp_path, 0, 1)
+    assert (got["pixels"], got["mean_abs_rgb"], got["hist_hellinger"]) == (128 * 256, 0.0, 0.0)
+    tile(0, 0, 0, PIL.new("RGBA", (256, 256), (20, 60, 120, 254)))
+    assert zoom_continuity.compare(tmp_path, 0, 1) is None

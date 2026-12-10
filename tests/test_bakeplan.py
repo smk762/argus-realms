@@ -1,4 +1,6 @@
 import io
+import json
+import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -97,6 +99,30 @@ def test_a_chunk_list_bakes_exactly_those_chunks():
         main(["--name", "ice", "--tiles", "7/57/31,7/57/31", "--zoom", "7"])
 
 
+def test_a_plan_refuses_chunks_of_another_zoom(tmp_path):
+    """A finer re-bake beside the old chunks would overlap them: the plan stops before baking, not at the export."""
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        main(["--name", "ice", "--tiles", "8/113/69", "--zoom", "8", "--area", "--styles", "antique"])
+    lines = buf.getvalue().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("other="))
+    guard = "set -euo pipefail\n" + "\n".join(lines[start : start + 2]) + "\necho clear\n"
+
+    def run(*jobs):
+        maps = tmp_path / str(len(list(tmp_path.iterdir())))
+        for j in jobs:
+            (maps / "areas" / "ice" / "antique" / j).mkdir(parents=True)
+            (maps / "areas" / "ice" / "antique" / j / "job.json").write_text("{}")
+        maps.mkdir(exist_ok=True)
+        env = {"ATLAS_MAPS": str(maps), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(["bash", "-c", guard], env=env, capture_output=True, text=True)
+
+    assert run().stdout == "clear\n"
+    assert run("antique-8-113-69").stdout == "clear\n"
+    r = run("antique-8-113-69", "antique-7-56-34")
+    assert r.returncode == 1 and "antique-7-56-34" in r.stdout
+
+
 def test_a_dem_over_the_default_tile_budget_raises_it():
     assert glo30_tiles((-25.67, 62.74, -10.89, 67.75)) == 16 * 6  # Iceland
     buf = io.StringIO()
@@ -131,7 +157,8 @@ def test_every_plan_is_an_atlas_area():
 
     plans = {k for k in json.loads((root / "bakes" / "plans.json").read_text()) if not k.startswith("_")}
     assert plans == {p.stem for p in (root / "bakes").glob("*.sh")}
-    assert plans == {a["id"] for a in build_static.AREA_INFO}  # baked or not, each has its label and frame
+    # Baked or not, each has its label and frame. A remote area (served from R2) is baked elsewhere, with no plan here.
+    assert plans == {a["id"] for a in build_static.AREA_INFO if not a.get("remote")}
 
 
 def test_plans_forward_the_gpu_lease_settings_by_name():
@@ -160,6 +187,8 @@ def test_plans_forward_the_gpu_lease_settings_by_name():
         ["--image", "img; echo hi"],
         ["--styles", ""],
         ["--styles", ","],
+        ["--size", "128"],
+        ["--size", "768"],
     ],
 )
 def test_values_that_would_break_the_script_are_refused(extra):
@@ -168,3 +197,26 @@ def test_values_that_would_break_the_script_are_refused(extra):
     with redirect_stdout(buf), pytest.raises(SystemExit) as e:
         main(args)
     assert e.value.code == 2 and buf.getvalue() == ""  # refused before a line of the plan is printed
+
+
+def test_whole_degree_and_antimeridian_boxes_count_their_dem_tiles():
+    assert glo30_tiles((10.0, 20.0, 10.0, 21.0)) == 1  # zero width on a whole degree
+    assert glo30_tiles((179.5, -17.5, -179.5, -16.5)) == 2 * 2  # 179..180 and -180..-179
+
+
+@pytest.mark.parametrize("how", ["empty-tiles", "all-sea"])
+def test_a_plan_with_no_chunks_is_refused(how, tmp_path):
+    if how == "empty-tiles":
+        args = ["--name", "ok", "--tiles", ","]
+    else:  # land only far away from the block
+        land = tmp_path / "land.geojson"
+        ring = [[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1], [0, 0]]
+        polygon = {"type": "Polygon", "coordinates": [ring]}
+        land.write_text(
+            json.dumps({"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": polygon}]})
+        )
+        args = ["--name", "ok", "--center", "-41.3,174.8", "--rings", "0", "--land", str(land)]
+    buf = io.StringIO()
+    with redirect_stdout(buf), pytest.raises(SystemExit) as e:
+        main(args)
+    assert e.value.code == 2 and buf.getvalue() == ""

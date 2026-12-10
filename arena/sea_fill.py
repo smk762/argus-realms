@@ -12,18 +12,23 @@ blue. This module paints them in as ordinary tiles, so they render exactly like 
    density. The grain is seeded, so it never repeats visibly and builds are reproducible.
 5. Mirror each painted neighbour's sea across the shared edge, easing into the fill over MIRROR px, so colour and
    grain are continuous right at the edge.
-6. Write every tile of the block, at every zoom, from the canvas; the coarser zooms are downsampled from it.
+6. With a coast mask (Atlas's sea mask, `data/masks/<area>.png`), fade the painted sea into the fill a few km off the
+   coast. For styles whose painted sea step 1 can't match by colour (cyberpunk's rain and circuit lines), the painted
+   chunks' open sea otherwise shows as rectangles against the fill.
+7. Write the painted and open-sea chunks, at every zoom, from the canvas; the coarser zooms are downsampled from it.
+   Any other chunk of the block (land not baked yet) keeps what was exported.
 
 Pillow only. `fill()` writes a complete tile tree for `tiles_webp.export`.
 """
 
+import json
 import random
 import shutil
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
-VERSION = "7"  # part of the build cache key: bump when the output changes
+VERSION = "9"  # part of the build cache key: bump when the output changes
 TILE = 256
 SEA_DISTANCE = 42  # RGB distance from the style's sea colour within which a painted pixel counts as sea
 GRAIN_BLUR = 6  # px: what counts as grain (finer than this) in the painted sea
@@ -52,8 +57,11 @@ def _sea_mask(canvas: Image.Image, sea: tuple[int, int, int]) -> Image.Image:
     return ImageChops.multiply(near, canvas.getchannel("A").point(lambda a: 255 if a == 255 else 0))
 
 
-def _push_pull(rgb: Image.Image, mask: Image.Image) -> Image.Image:
-    """Fill the pixels where mask is 0 by a smooth interpolation of the pixels where it is 255."""
+def _push_pull(rgb: Image.Image, mask: Image.Image, fallback: tuple[int, int, int] = (0, 0, 0)) -> Image.Image:
+    """Fill the pixels where mask is 0 by a smooth interpolation of the pixels where it is 255. With nothing known
+    (no painted sea near the gaps), every pixel is `fallback`."""
+    if mask.getbbox() is None:
+        return Image.new("RGB", rgb.size, fallback)
     levels = []
     cur = rgb.convert("RGBA")
     cur.putalpha(mask)
@@ -63,9 +71,10 @@ def _push_pull(rgb: Image.Image, mask: Image.Image) -> Image.Image:
         cur = cur.resize((max(1, cur.width // 2), max(1, cur.height // 2)), Image.Resampling.BOX)
     levels.append(cur)
     out = cur.convert("RGBA")
-    # The coarsest level: anything still unknown gets the mean of what is known.
+    # The coarsest level: anything still unknown gets the mean of what is known, taken at full size. A sparse mask's
+    # coverage is down to an 8-bit 1 or 0 by now, and its un-premultiplied colour is then noise (white, or nothing).
     known = out.getchannel("A")
-    mean = tuple(round(v) for v in ImageStat.Stat(out.convert("RGB"), mask=known.point(lambda a: 255 if a else 0)).mean)
+    mean = tuple(round(v) for v in ImageStat.Stat(rgb.convert("RGB"), mask=mask.point(lambda a: 255 if a else 0)).mean)
     base = Image.new("RGB", out.size, mean)
     base.paste(out.convert("RGB"), mask=known)
     out = base
@@ -147,7 +156,11 @@ MIRROR = 320  # px at z12: how far a painted chunk's own sea is mirrored into a 
 
 
 def _ramp(length: int, across: int, vertical: bool) -> Image.Image:
-    """An L mask: 255 at the start, easing (smoothstep) to 0 at `length`."""
+    """An L mask: 255 at the start, easing (smoothstep) to 0 at `length`. A ramp 1 px long is just its start."""
+    if length < 1:
+        raise ValueError("a ramp is at least 1 px long")
+    if length == 1:
+        return Image.new("L", (across, 1) if vertical else (1, across), 255)
     line = Image.new("L", (1, length) if vertical else (length, 1))
     vals = [round(255 * (1 - (3 * t * t - 2 * t * t * t))) for t in (i / (length - 1) for i in range(length))]
     line.putdata(vals)
@@ -256,13 +269,38 @@ def _level_painted_seams(canvas, mask, ready, origin, size) -> Image.Image:
     rgb = canvas.convert("RGB")
     moved = ImageChops.add(rgb, offset, offset=-128)
     soft = mask.filter(ImageFilter.GaussianBlur(3))
-    out = canvas.copy()
-    out.paste(Image.composite(moved, rgb, soft), (0, 0), canvas.getchannel("A"))
+    # Only the colour moves: the painted alpha (feathered chunk edges) is kept as it was.
+    out = Image.composite(moved, rgb, soft).convert("RGBA")
+    out.putalpha(canvas.getchannel("A"))
     return out
 
 
-def fill(tiles: Path, style: str, manifest: dict, sea: set[tuple[int, int, int]], sea_colour: str, out: Path) -> dict:
-    """Write tiles/<style> plus the synthesised sea into out/<style>. Returns counts for the build log."""
+def _coast(mask_png: Path, cz: int, origin: tuple[int, int], chunks: tuple[int, int], size: int) -> Image.Image:
+    """Atlas's sea mask (scripts/sea_mask.py: alpha, 256 px per chunk from its own origin, at the chunk zoom) laid over
+    the canvas: 255 on land and coastal sea, fading to 0 offshore and outside the mask's painted block."""
+    meta = json.loads(mask_png.with_suffix(".json").read_text())
+    if meta["zoom"] != cz:
+        raise SystemExit(f"{mask_png}: mask at z{meta['zoom']}, tiles' chunks at z{cz}")
+    alpha = Image.open(mask_png).getchannel("A")
+    grid = Image.new("L", (chunks[0] * TILE, chunks[1] * TILE), 0)
+    grid.paste(alpha, ((meta["x"] - origin[0]) * TILE, (meta["y"] - origin[1]) * TILE))
+    return grid.resize((chunks[0] * size, chunks[1] * size), Image.Resampling.BILINEAR)
+
+
+def fill(
+    tiles: Path,
+    style: str,
+    manifest: dict,
+    sea: set[tuple[int, int, int]],
+    sea_colour: str,
+    out: Path,
+    coast: Path | None = None,
+) -> dict:
+    """Write tiles/<style> plus the synthesised sea into out/<style>; with `coast` (a sea mask PNG), painted sea fades
+    into the fill offshore. Returns counts for the build log."""
+    src, dest = (tiles / style).resolve(), (out / style).resolve()
+    if src == dest or src in dest.parents or dest in src.parents:  # dest is deleted before src is copied
+        raise ValueError(f"{dest} overlaps the source tiles in {src}")
     z = manifest["maxzoom"]
     cz = manifest["chunk_zoom"]
     k = 2 ** (z - cz)
@@ -284,39 +322,49 @@ def fill(tiles: Path, style: str, manifest: dict, sea: set[tuple[int, int, int]]
     for _, x, y in sea:
         X, Y = (x - cx0) * size, (y - cy0) * size
         draw.rectangle((X - SOURCE_BAND, Y - SOURCE_BAND, X + size + SOURCE_BAND, Y + size + SOURCE_BAND), fill=255)
-    smooth = _push_pull(canvas.convert("RGB"), ImageChops.multiply(mask, near))
+    smooth = _push_pull(canvas.convert("RGB"), ImageChops.multiply(mask, near), fallback=colour)
     std, density, depth = _grain_stats(canvas, mask)
     synth = _add_grain(smooth, _procedural_grain(smooth.size, std, density, depth, seed=sum(map(ord, style))))
     _mirror_edges(synth, canvas, mask, sea, ready, (cx0, cy0), k * TILE)
     # Painted pixels stay; the synthesised sea shows only where nothing was painted.
     full = synth.convert("RGBA")
     full.alpha_composite(canvas)
+    if coast is not None:
+        keep = _coast(coast, cz, (cx0, cy0), (cx1 - cx0 + 1, cy1 - cy0 + 1), k * TILE)
+        full = Image.composite(full, synth.convert("RGBA"), keep)
 
     # Copy the exported tree, then add or replace tiles inside the block.
-    dest = out / style
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(tiles / style, dest)
+    shutil.copytree(src, dest)
+    cover = Image.new("L", full.size, 0)  # the chunks the canvas speaks for
+    draw = ImageDraw.Draw(cover)
+    for _, x, y in chunks:
+        X, Y = (x - cx0) * size, (y - cy0) * size
+        draw.rectangle((X, Y, X + size - 1, Y + size - 1), fill=255)
     written = 0
     for zoom in range(manifest["minzoom"], z + 1):
         f = 2 ** (z - zoom)
         level = (
-            full
+            full.copy()
             if f == 1
             else full.resize((max(1, full.width // f), max(1, full.height // f)), Image.Resampling.LANCZOS)
         )
+        level.putalpha(cover if f == 1 else cover.resize(level.size, Image.Resampling.BOX))
         ox, oy = x0 * TILE // f, y0 * TILE // f  # the block's top-left in this zoom's pixel space
         for tx in range(ox // TILE, (ox + level.width - 1) // TILE + 1):
             for ty in range(oy // TILE, (oy + level.height - 1) // TILE + 1):
                 p = dest / str(zoom) / str(tx) / f"{ty}.png"
-                # Inside the block the tile comes from the canvas (levelled seams, filled sea); outside it, a coarse
-                # tile keeps what was exported.
-                tile = Image.open(p).convert("RGBA") if p.exists() else Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
                 left, top = tx * TILE - ox, ty * TILE - oy
                 piece = level.crop(
                     (max(0, left), max(0, top), min(level.width, left + TILE), min(level.height, top + TILE))
                 )
-                tile.paste(piece, (max(0, -left), max(0, -top)))
+                # Covered chunks come from the canvas (levelled seams, filled sea); elsewhere a tile keeps what was
+                # exported.
+                if piece.getchannel("A").getbbox() is None:
+                    continue
+                tile = Image.open(p).convert("RGBA") if p.exists() else Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
+                tile.alpha_composite(piece, (max(0, -left), max(0, -top)))
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tile.save(p, "PNG")
                 written += 1

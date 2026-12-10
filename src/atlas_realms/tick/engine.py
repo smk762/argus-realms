@@ -32,6 +32,8 @@ hirer's land) or for protection (a truce). A bot works one mercenary or guard jo
 queue, and a start can be scheduled. While a contract is active, bot and hirer count as allied, and loot
 from the bot's kills is split evenly with the hirer. A mercenary's target can buy it off by offering
 outbid_factor x its contract (the old hirer is refunded what wasn't served). `buy_city` buys a bot's city.
+`hire`, `buy_city` and `repair` take an optional `max_price`, the price the player confirmed (`over_price`); both
+clients and the chat send it.
 
 Revenge: a `pursue` order chases another player's unit, re-pathing each tick it moves, until the
 target falls or leaves the map, or a move or cancel order replaces it.
@@ -231,7 +233,9 @@ class _Tick:
             elif o.kind == "class":
                 results[o.id] = self._order_class(u, o.payload.get("class"))
             elif o.kind == "repair":
-                results[o.id] = self._order_repair(o.user_id, o.payload.get("hex"), o.payload.get("hp"))
+                results[o.id] = self._order_repair(
+                    o.user_id, o.payload.get("hex"), o.payload.get("hp"), o.payload.get("max_price")
+                )
             elif o.kind == "shield":
                 results[o.id] = self._order_shield(u, o.payload.get("on", True) is not False)
             elif o.kind == "shield_schedule":
@@ -241,7 +245,7 @@ class _Tick:
             elif o.kind == "cancel_contract":
                 results[o.id] = self._order_cancel_contract(o.user_id, o.payload.get("id"))
             elif o.kind == "buy_city":
-                results[o.id] = self._order_buy_city(o.user_id, o.payload.get("hex"))
+                results[o.id] = self._order_buy_city(o.user_id, o.payload.get("hex"), o.payload.get("max_price"))
             elif o.kind == "rename":
                 results[o.id] = self._order_rename(o.user_id, o.payload.get("hex"), o.payload.get("name"))
             elif not u.on_map:
@@ -276,7 +280,7 @@ class _Tick:
             else:
                 results[o.id] = "unknown order"
 
-    def _order_repair(self, user_id: int, cell, hp) -> str:
+    def _order_repair(self, user_id: int, cell, hp, max_price=None) -> str:
         """Restore a city's garrison at fee_repair per HP: as much as asked (default: full) and affordable."""
         h = self.w.hexes.get(str(cell))
         if h is None or h.owner_id != user_id:
@@ -297,6 +301,9 @@ class _Tick:
         afford = want if fee == 0 else min(want, self.w.users[user_id].treasury // fee)
         if afford <= 0:
             return "not enough coins"
+        refused = over_price(afford * fee, max_price)
+        if refused:
+            return refused
         if fee:
             self.charge(user_id, afford * fee, "repair")
         h.garrison_hp = (h.garrison_hp or 0) + afford
@@ -512,6 +519,9 @@ class _Tick:
         except (TypeError, ValueError, OverflowError):
             return "bad offer"
         price = max(quote(w, user_id, bot, kind, t), offer * 1000)
+        refused = over_price(price, p.get("max_price"))
+        if refused:
+            return refused
         start = p.get("start")
         if isinstance(start, int) and start > self.tick:
             c.start = start
@@ -522,7 +532,8 @@ class _Tick:
         c.price = price
         w.contracts[c.id] = c
         if broken:
-            served = (self.tick - active.began) / active.minutes if active.minutes else 1
+            length = contract_ticks(active, t)
+            served = (self.tick - active.began) / length if length else 1
             refund = int(active.price * max(0.0, 1 - served))
             if refund:
                 w.users[active.hirer].treasury += refund
@@ -544,7 +555,7 @@ class _Tick:
         self.out.ledger.append(_entry(user_id, c.price, "refund"))
         return "ok"
 
-    def _order_buy_city(self, user_id: int, cell) -> str:
+    def _order_buy_city(self, user_id: int, cell, max_price=None) -> str:
         w, t = self.w, self.t
         h = w.hexes.get(str(cell))
         if h is None or h.owner_id is None or not w.users[h.owner_id].bot:
@@ -554,6 +565,9 @@ class _Tick:
         if self.enemies_on(h.h3, h.owner_id):
             return "under siege"
         price = city_price(w, user_id, h, self.tick, t)
+        refused = over_price(price, max_price)
+        if refused:
+            return refused
         if not self.charge(user_id, price, "buy_city"):
             return "not enough coins"
         w.users[h.owner_id].treasury += price  # the bot's purse, which killing it loots
@@ -573,7 +587,7 @@ class _Tick:
         guard jobs one at a time per bot, in the order they were hired."""
         w = self.w
         for c in sorted(w.contracts.values(), key=lambda c: c.id):
-            if c.status == "active" and c.began + c.minutes <= self.tick:
+            if c.status == "active" and c.began + contract_ticks(c, self.t) <= self.tick:
                 c.status = "done"
         busy = {c.bot for c in w.contracts.values() if c.status == "active" and c.kind != "protect"}
         for c in sorted(w.contracts.values(), key=lambda c: c.id):
@@ -695,7 +709,8 @@ class _Tick:
             d.battles_since_class += 1
             if r.outcome is Outcome.ATTACKER_WON:
                 self.kill(att, d)
-                if not self.enemies_on(cell, att.user_id):
+                # With another defender or a garrison left it stays outside, its route kept: the next entry fights that.
+                if not self.enemies_on(cell, att.user_id) and not self.garrisoned(cell, att.user_id):
                     self.place(att, cell)
                     att.path.pop(0)
                 att.progress = 0.0
@@ -884,6 +899,11 @@ def _ticks(seconds: float, t: Tunables) -> int:
     return round(seconds / t.tick_seconds)
 
 
+def contract_ticks(c: Contract, t: Tunables) -> int:
+    """How many ticks a contract runs: its length is in minutes, a tick is tick_seconds."""
+    return _ticks(c.minutes * 60, t)
+
+
 def _day(tick: int, t: Tunables) -> int:
     return tick // _ticks(86400, t)
 
@@ -921,6 +941,31 @@ def service_base(w: World, bot: int, kind: str, t: Tunables = DEFAULT) -> float:
 def city_base(h: Hex, tick: int, t: Tunables = DEFAULT) -> float:
     """A bot city's list price in coins: hours of its income, at least city_price_min."""
     return max(t.city_price_min, hex_income_per_hour(h, tick, t) * t.city_price_hours)
+
+
+def over_price(price: int, max_price) -> str | None:
+    """Why an order that spends `price` milli-coins is refused under its optional `max_price`, else None.
+
+    `max_price` is the price the player confirmed, in coins as the state shows them (`coins_shown`: to 0.1, rounded
+    up, so what is shown always covers the charge). Prices move with incomes and kills between the player's look and
+    the tick that applies the order; a coin-spending order that carries one never pays more than the player agreed to.
+    """
+    if max_price is None:
+        return None
+    if isinstance(max_price, bool) or not isinstance(max_price, int | float):
+        return "bad max_price"
+    if isinstance(max_price, float) and not math.isfinite(max_price):  # an int is finite, however long
+        return "bad max_price"
+    # Half a milli-coin for the float's own rounding (12.4 * 1000 may be 12399.999...). Python compares int and float
+    # exactly, so an int too big for a float is simply a high limit, not an OverflowError.
+    if price - 0.5 > max_price * 1000:
+        return f"price changed: now {coins_shown(price):.1f} coins"
+    return None
+
+
+def coins_shown(milli: int) -> float:
+    """A price as the state shows it, and as the player confirms it in `max_price`: coins to 0.1, rounded up."""
+    return -(-milli // 100) / 10
 
 
 def quote(w: World, buyer: int, bot: int, kind: str, t: Tunables = DEFAULT) -> int:

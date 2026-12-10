@@ -183,8 +183,8 @@ and the tile export the build paints from (not in git).
   Save version 3; a save from a region the build no longer has is refused (409).
 - **Client:** the start dialog has a map picker, and the map behind it follows the choice. The theme carries over
   where the region has it. Zoom limits follow the region's bake (`minzoom`, `chunk_zoom`, `maxzoom`), at least z10.
-- **Chunk zoom:** the game's chunks are z10. Iceland reuses Atlas's bake, painted in z7 chunks (native to z9), so
-  `rules.chunks.at_zoom` maps each onto its 64 z10 chunks; finer chunks would count once all four children are ready.
+- **Chunk zoom:** the game's chunks are z10. Iceland reuses Atlas's bake, painted in z8 chunks (native to z10), so
+  `rules.chunks.at_zoom` maps each onto its 16 z10 chunks; finer chunks would count once all four children are ready.
 - **Size:** a region needs about 50+ land hexes at H3 res 5 (Cook Strait: 50 claimable + 2 spawns). Réunion and
   Tenerife–Gran Canaria have 10–14, so they aren't offered. Iceland has 461.
 - **Tick cost:** the tick used to deepcopy the world, which was 95% of a tick on Iceland (~1,650 hexes). It now
@@ -229,6 +229,11 @@ builds now draw no basemap at all.
     - At z9.6 the strait now shades gradually between the painted chunks' differing blues, where before it stepped.
       Tolkien's speckle density still varies a little from one painted chunk to the next; that is in the painting
       itself.
+  - **Busy seas: faded offshore.** Cyberpunk paints its sea with rain and dark circuit lines, and Minecraft's varies
+    from chunk to chunk. The colour match in step 1 misses most of it, so painted chunks showed as rectangles against
+    the fill. For the styles in `build.py`'s `MASKED_SEA`, `fill()` takes Atlas's sea mask (`data/masks/<region>.png`).
+    Painted sea stays within about 1 km of the coast and fades into the fill by about 3 km. The open sea is then the
+    fill throughout: calmer, with no rectangles.
   - **Fallback:** the style's sea colour and texture are still the map background, where no tile covers.
 - **In play: the strait is open water.** `seed.sea_chunks()` is in the Python rules, so the server and the browser agree.
   - Inside the bounding box of the baked chunks, a chunk with no land counts as ready. "No land" is the bake plan's own
@@ -306,9 +311,9 @@ The Dragonhound shared layer is copied from `site/vendor/dh` at build time (one 
 `.dh-shared.json`); `<html data-dh-site="realms">` marks Realms current, and the build fails if the pasted strip drifts.
 The strip's label suffix reads "runs in your browser" instead of the default "recorded output": `data-dh-label="browser"`
 on `<html>` picks it (dh-shared 1.2.4; the pasted strip carries both suffixes and `dh-strip.css` shows one), so the
-strip is pasted unedited and `build.py` checks it exactly. The strip (dh-shared 1.2.8) lists Lightbox, Studio, Atlas,
-Cull, Realms, Safelight, Assay, Sightline, Mask and Quarry; below 720 px its ten links scroll sideways and `dh-theme.js`
-brings Realms into view. Reduced motion: camera moves don't animate and CSS transitions are off under
+strip is pasted unedited and `build.py` checks it exactly. The strip (dh-shared 1.2.11) lists Lightbox, Studio, Atlas,
+Cull, Realms, Safelight, Assay, Sightline, Mask, Quarry, Proof and Iris; below 800 px its links scroll sideways and
+`dh-theme.js` brings Realms into view. Reduced motion: camera moves don't animate and CSS transitions are off under
 `prefers-reduced-motion`.
 
 ## Commands
@@ -320,3 +325,27 @@ make arena-dev              # build and serve on http://127.0.0.1:8120 with the 
 make arena-test             # build without tiles + the parity test (in `make check` and CI)
 node arena/test/playtest.mjs http://127.0.0.1:8120/ review   # Playwright play-test, local only
 ```
+
+## Chat (optional, on the player's own key)
+
+Issue #59. A chat panel turns plain-language orders ("go destroy Jackal") into the game's own orders, on the player's
+own LLM key, from the browser straight to the provider they pick. It follows the Open Agentic Web MVP profile with the
+agentify-website skill's runtime (cognizant-ai-labs/agentic-web, Apache-2.0), vendored at a pinned commit.
+
+- **Nothing without it.** The game never needs the chat. Nothing of it loads until the Chat button is pressed, and
+  nothing is sent anywhere until the player connects a provider or saves a key (AI model settings: Connect with
+  OpenRouter or Otari, or a pasted key). The panel says, before the first message, where chat text and the player's
+  view of the game go, and that free models may keep prompts.
+- **The model is not in the tick loop.** It turns a message into orders once; the engine plays them out.
+- **One order path.** Each action wraps a request the panel already makes (`window.arenaPage` in `app.js`), so a chat
+  order is the same request as the button's. Replays need the orders, never the model.
+- **Coins ask first.** `hire`, `buy_city` and `repair` are `irreversible`: the runtime waits for the player's
+  confirmation, which shows the engine's current price. The model can't change those marks.
+- **What the player sees.** Reads return the player's own state; place names are argus-atlas labels on playable hexes
+  only. A name resolves only on an exact match, otherwise the reply lists the nearest names.
+- **CSP.** `connect-src` gains the panel's providers; `style-src` gains one hash, for the runtime's injected `<style>`.
+  No third-party script: any script on the origin can read the key.
+
+Later phases: standing multi-tick plans with a visible "current orders" line, the council of advisors, and publishing
+the network (`agent-manifest.json`, `.well-known/`) for other agent sites.
+

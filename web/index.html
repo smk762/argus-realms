@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Atlas Realms</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 29 9.5v13L16 30 3 22.5v-13z' fill='%23e0a84f'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.css"
+    integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous" referrerpolicy="no-referrer">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -81,6 +82,7 @@
           <span class="sep"></span>
           <select id="swap"></select>
           <button id="swap-go">Swap class</button>
+          <button type="button" id="look-open" title="Change your colours">Look</button>
         </section>
       </div>
       <div id="attribution"></div>
@@ -111,6 +113,22 @@
       <p id="report-lead" class="small"></p>
       <div id="report-stories"></div>
       <button value="close">Back to the war</button>
+    </form>
+  </dialog>
+
+  <dialog id="look" closedby="any" aria-labelledby="look-title">
+    <form method="dialog">
+      <h1 id="look-title">Your look</h1>
+      <div id="look-preview"></div>
+      <div id="look-parts"></div>
+      <p class="small">Your tunic colour is also the colour of your land.</p>
+      <div class="buttons look-actions">
+        <button type="button" id="look-roll">🎲 Roll all</button>
+        <button type="button" id="look-reset">Reset</button>
+        <span class="grow"></span>
+        <button value="cancel">Cancel</button>
+        <button value="save" autofocus>Save</button>
+      </div>
     </form>
   </dialog>
 
@@ -147,7 +165,8 @@
     </form>
   </dialog>
 
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"
+    integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="app.js"></script>
 </body>
 </html>

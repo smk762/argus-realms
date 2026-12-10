@@ -1,0 +1,443 @@
+"""The Kubernetes manifests (deploy/k8s/): what must hold without a cluster. CI's `k8s` job deploys them on kind and
+runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
+
+import copy
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from atlas_realms.regions import db_name, load
+
+ROOT = Path(__file__).resolve().parents[1]
+K8S = ROOT / "deploy" / "k8s"
+OVERLAY = K8S / "overlays" / "dev"
+sys.path.insert(0, str(ROOT / "scripts"))
+import k8s  # noqa: E402
+
+
+def docs() -> list[dict]:
+    out = []
+    for f in sorted(K8S.rglob("*.yaml")):
+        out += [d for d in yaml.safe_load_all(f.read_text()) if d and d.get("kind") != "Kustomization"]
+    return out
+
+
+def of(kind: str) -> list[dict]:
+    return [d for d in docs() if d["kind"] == kind]
+
+
+def pod_specs() -> list[tuple[str, dict]]:
+    out = []
+    for d in docs():
+        if d["kind"] in ("Deployment", "Job"):
+            out.append((d["metadata"]["name"], d["spec"]["template"]))
+    return out
+
+
+def test_the_committed_regions_manifest_is_current():
+    """regions.yaml is generated from regions.txt (make k8s-regions); a hand edit or a forgotten regeneration fails."""
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "k8s.py"), "regions", "--check"], capture_output=True)
+    assert r.returncode == 0, r.stderr.decode()
+
+
+def test_every_region_is_an_arena_region_with_its_own_database_and_one_worker():
+    regions = k8s.read_regions()
+    assert len(regions) >= 2 and set(regions) <= set(load())
+    dbs = [(d["metadata"]["labels"]["realms.dragonhound.dev/region"], d["spec"]) for d in of("Database")]
+    assert sorted(r for r, _ in dbs) == sorted(regions)  # exactly one each: a second for a region fails too
+    for r, spec in dbs:
+        assert spec["name"] == db_name(r) and spec["cluster"]["name"] == "realms-db"
+        assert [e["name"] for e in spec["extensions"]] == list(k8s.EXTENSIONS)
+        assert spec["databaseReclaimPolicy"] == "retain"  # deleting the resource never drops a world
+    workers = [d for d in of("Deployment") if d["metadata"]["labels"]["app.kubernetes.io/name"] == "realms-tick"]
+    assert sorted(w["metadata"]["labels"]["realms.dragonhound.dev/region"] for w in workers) == sorted(regions)
+    for w in workers:
+        region = w["metadata"]["labels"]["realms.dragonhound.dev/region"]
+        assert w["spec"]["replicas"] == 1 and w["spec"]["strategy"]["type"] == "Recreate"  # never two at once
+        cmd = w["spec"]["template"]["spec"]["containers"][0]["command"]
+        assert cmd[cmd.index("--region") + 1] == region and "--loop" in cmd
+    assert of("ConfigMap")[0]["data"]["regions"] == ",".join(regions)
+
+
+def test_render_refuses_a_region_the_arena_doesnt_have():
+    with pytest.raises(ValueError, match="not in arena/regions.json"):
+        k8s.render(["cook-strait", "atlantis"])
+
+
+SECRETISH = re.compile(r"pass(word)?|secret|token|credential", re.I)
+
+
+def secret_leaks(node, where: str = "") -> list[str]:
+    """Literal credentials anywhere in a manifest: an env var named like a password with a `value` (only `valueFrom`
+    with a `secretKeyRef` is allowed), or any mapping key named like one holding a literal (ConfigMap data and the like).
+    """
+    out = []
+    if isinstance(node, dict):
+        name = node.get("name")
+        literal = "value" in node or ("valueFrom" in node and "secretKeyRef" not in node["valueFrom"])
+        if isinstance(name, str) and SECRETISH.search(name) and literal:
+            out.append(f"{where}: {name} is not from a secretKeyRef")
+        for k, v in node.items():
+            if (
+                isinstance(k, str)
+                and SECRETISH.search(k)
+                and isinstance(v, (str, int, float))
+                and not isinstance(v, bool)
+            ):
+                out.append(f"{where}.{k}: a literal")
+            out += secret_leaks(v, f"{where}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out += secret_leaks(v, f"{where}[{i}]")
+    return out
+
+
+def test_no_secret_is_committed():
+    """The database owner's password is created out of band (scripts/k8s.py deploy, docs/deploy.md)."""
+    assert of("Secret") == []
+    manifests = docs()
+    assert "PGPASSWORD" in "\n".join(f.read_text() for f in K8S.rglob("*.yaml"))  # the env var exists, from a Secret
+    assert [leak for d in manifests for leak in secret_leaks(d, d.get("metadata", {}).get("name", d["kind"]))] == []
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"env": [{"name": "PGPASSWORD", "value": "hunter2"}]},
+        {"env": [{"name": "POSTGRES_PASSWORD", "valueFrom": {"configMapKeyRef": {"name": "c", "key": "p"}}}]},
+        {"kind": "ConfigMap", "data": {"PGPASSWORD": "hunter2"}},
+        {"kind": "ConfigMap", "data": {"db_password": "hunter2"}},
+    ],
+)
+def test_the_secret_check_catches_a_literal_credential(doc):
+    assert secret_leaks(doc)
+
+
+def test_every_pod_is_unprivileged_bounded_and_pinned_at_deploy():
+    for name, tmpl in pod_specs():
+        spec = tmpl["spec"]
+        assert spec["automountServiceAccountToken"] is False, name
+        assert spec["securityContext"]["runAsNonRoot"] is True, name
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            # A placeholder, replaced by the image-id tag `scripts/k8s.py pin` writes: never a floating tag.
+            assert c["image"] == "atlas-realms:unpinned", (name, c["image"])
+            assert c["imagePullPolicy"] == "IfNotPresent"
+            assert {"cpu", "memory"} <= set(c["resources"]["requests"]), name
+            assert "memory" in c["resources"]["limits"], name
+            sc = c["securityContext"]
+            assert sc["allowPrivilegeEscalation"] is False and sc["readOnlyRootFilesystem"] is True, name
+            assert sc["capabilities"]["drop"] == ["ALL"], name
+    assert of("Cluster")[0]["spec"]["imageName"] == "atlas-realms-db:unpinned"
+    assert "latest" not in "\n".join(f.read_text() for f in K8S.rglob("*.yaml"))
+
+
+def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
+    text = k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", "atlas-realms-db:ba9876543210")
+    pinned = yaml.safe_load(text)
+    assert pinned["resources"] == ["../../deploy/k8s/overlays/dev"]
+    assert pinned["images"] == [{"name": "atlas-realms", "newTag": "0123456789ab"}]
+    assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
+
+
+def by_name(policies: list[dict]) -> dict[str, dict]:
+    """NetworkPolicy specs by name. Policies are namespaced, so one name in two namespaces would let the later hide
+    the earlier from every check here: a reused name fails instead."""
+    names = [p["metadata"]["name"] for p in policies]
+    reused = sorted({n for n in names if names.count(n) > 1})
+    assert not reused, f"NetworkPolicy names used more than once: {reused}"
+    return {p["metadata"]["name"]: p["spec"] for p in policies}
+
+
+def policy_types(spec: dict) -> list[str]:
+    """A policy's types as Kubernetes reads them: left out, it is an Ingress policy (plus Egress with egress rules)."""
+    return spec.get("policyTypes") or ["Ingress", *(["Egress"] if spec.get("egress") else [])]
+
+
+def test_policy_types_default_as_kubernetes_does_and_a_reused_name_fails():
+    assert policy_types({"ingress": [{}]}) == ["Ingress"]
+    assert policy_types({"egress": [{}]}) == ["Ingress", "Egress"]
+    assert policy_types({"policyTypes": ["Egress"]}) == ["Egress"]
+    twice = [{"metadata": {"name": "a", "namespace": ns}, "spec": {}} for ns in ("x", "y")]
+    with pytest.raises(AssertionError, match="used more than once"):
+        by_name(twice)
+
+
+def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
+    policies = by_name(of("NetworkPolicy"))
+    deny = policies["default-deny-ingress"]
+    assert deny["podSelector"] == {} and deny["policyTypes"] == ["Ingress"] and "ingress" not in deny
+    assert db_ingress_problems(policies) == []
+    # Exactly the API, the workers and the migrate job carry the db-client label.
+    clients = sorted(
+        name
+        for name, tmpl in pod_specs()
+        if tmpl["metadata"]["labels"].get("realms.dragonhound.dev/db-client") == "true"
+    )
+    assert clients == sorted(["realms-api", "realms-migrate", *(f"realms-tick-{r}" for r in k8s.read_regions())])
+    # No ingress rule and no Service selects a worker, by whatever labels the worker pods carry.
+    workers = [tmpl["metadata"]["labels"] for name, tmpl in pod_specs() if name.startswith("realms-tick-")]
+    assert workers
+    for name, p in policies.items():
+        if "Ingress" in policy_types(p) and p.get("ingress"):
+            assert not any(selects(p["podSelector"], labels) for labels in workers), name
+    for s in of("Service"):
+        selector = s["spec"].get("selector")
+        assert not selector or not any(selects({"matchLabels": selector}, labels) for labels in workers), s
+
+
+DB_POD = {"cnpg.io/cluster": "realms-db"}  # the labels CNPG puts on the realms-db instances
+DB_PEERS = [
+    {"podSelector": {"matchLabels": {"realms.dragonhound.dev/db-client": "true"}}},  # the db clients
+    {"podSelector": {"matchLabels": DB_POD}},  # its own instances
+    {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloudnative-pg"}},
+    },  # the operator
+]
+
+
+def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
+    """What opens Postgres to more than the db clients, its own instances and the operator. NetworkPolicies add up,
+    so every policy that selects the database pods counts, not only `realms-db-ingress`; and a rule with an empty or
+    missing `from` admits every source."""
+    problems = []
+    if policies.get("realms-db-ingress", {}).get("podSelector", {}).get("matchLabels") != DB_POD:
+        problems.append("realms-db-ingress does not select the realms-db pods")
+    sources = []
+    for name, p in policies.items():
+        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
+            continue
+        for rule in p["ingress"]:
+            if not rule.get("from"):
+                problems.append(f"{name}: an ingress rule without `from` admits every pod")
+            # Exactly these peers, each fully specified: an extra one (`podSelector: {}`, a bare namespaceSelector,
+            # an ipBlock) or a loosened one would open Postgres to more pods.
+            sources += rule.get("from") or []
+            problems += [
+                f"{name}: peer {peer} is not a db client" for peer in rule.get("from") or [] if peer not in DB_PEERS
+            ]
+    if DB_PEERS[0] not in sources:
+        problems.append("no policy lets the db clients reach Postgres")
+    return problems
+
+
+def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
+    policies = by_name(of("NetworkPolicy"))
+    assert db_ingress_problems(policies) == []
+    open_rule = copy.deepcopy(policies)
+    open_rule["realms-db-ingress"]["ingress"].append({"from": []})
+    assert db_ingress_problems(open_rule) == ["realms-db-ingress: an ingress rule without `from` admits every pod"]
+    for selector in ({}, {"matchLabels": DB_POD}):
+        extra = {
+            **policies,
+            "allow-all": {
+                "podSelector": selector,
+                "policyTypes": ["Ingress"],
+                "ingress": [{"from": [{"podSelector": {}}]}],
+            },
+        }
+        assert db_ingress_problems(extra) == ["allow-all: peer {'podSelector': {}} is not a db client"], selector
+    # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
+    untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
+    assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
+
+
+def selects(selector: dict, labels: dict) -> bool:
+    """Whether a Kubernetes label selector matches a pod's labels (`{}` matches every pod)."""
+    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
+        return False
+    for e in selector.get("matchExpressions", []):
+        key, op, values = e["key"], e["operator"], e.get("values", [])
+        if not {"In": key in labels and labels[key] in values, "NotIn": labels.get(key) not in values,
+                "Exists": key in labels, "DoesNotExist": key not in labels}[op]:  # fmt: skip
+            return False
+    return True
+
+
+def test_the_selector_check_sees_every_way_to_select_a_worker():
+    worker = {"app.kubernetes.io/name": "realms-tick", "app.kubernetes.io/part-of": "atlas-realms"}
+    assert selects({}, worker)
+    assert selects({"matchLabels": {"app.kubernetes.io/part-of": "atlas-realms"}}, worker)
+    assert selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "Exists"}]}, worker)
+    assert selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In",
+                                          "values": ["realms-tick", "realms-api"]}]}, worker)  # fmt: skip
+    assert not selects({"matchLabels": {"app.kubernetes.io/name": "realms-api"}}, worker)
+    assert not selects({"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "NotIn",
+                                              "values": ["realms-tick"]}]}, worker)  # fmt: skip
+
+
+def test_the_api_is_ready_only_on_health_and_alive_without_it():
+    """/health is 503 until the regions are migrated and seeded: right for readiness, fatal as a liveness probe."""
+    api = next(d for d in of("Deployment") if d["metadata"]["name"] == "realms-api")
+    c = api["spec"]["template"]["spec"]["containers"][0]
+    assert c["readinessProbe"]["httpGet"]["path"] == "/health"
+    assert liveness_problems(c.get("livenessProbe")) == []
+    hpa = of("HorizontalPodAutoscaler")[0]["spec"]
+    assert hpa["scaleTargetRef"]["name"] == "realms-api" and hpa["maxReplicas"] > 1
+
+
+def liveness_problems(probe: dict | None) -> list[str]:
+    """Why a liveness probe would restart the API while the regions are still being prepared: missing, or reaching
+    /health by any route (httpGet, an exec'd curl, anything that names it)."""
+    if not probe:
+        return ["no livenessProbe"]
+    return ["the livenessProbe reaches /health"] if "/health" in yaml.safe_dump(probe) else []
+
+
+def test_the_liveness_check_catches_health_by_any_probe():
+    assert liveness_problems(None) == ["no livenessProbe"]
+    assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
+    for probe in ({"httpGet": {"path": "/health", "port": 8000}},
+                  {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
+        assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
+
+
+def test_the_db_image_tag_starts_with_its_postgres_version():
+    """CloudNativePG reads the server version from the tag and refuses one that doesn't start with it."""
+    assert k8s.postgres_version() == "16.16"
+
+
+def test_the_operator_is_pinned_by_version_and_digest():
+    assert k8s.CNPG_VERSION in k8s.CNPG_URL and len(k8s.CNPG_SHA256) == 64
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        ("atlas-realms:0123456789ab", ("newTag", "0123456789ab")),
+        ("localhost:5000/atlas-realms:0123456789ab", ("newTag", "0123456789ab")),
+        ("registry.example:5000/team/atlas-realms@sha256:" + "a" * 64, ("digest", "sha256:" + "a" * 64)),
+    ],
+)
+def test_the_image_tag_is_after_the_last_colon_past_the_registry(ref, expected):
+    assert k8s.image_ref(ref) == expected
+    pinned = yaml.safe_load(k8s.pinned_kustomization(OVERLAY, k8s.PINNED, ref, "atlas-realms-db:x"))
+    assert pinned["images"] == [{"name": "atlas-realms", expected[0]: expected[1]}]
+
+
+@pytest.mark.parametrize("ref", ["atlas-realms", "localhost:5000/atlas-realms"])
+def test_an_image_without_a_tag_is_refused(ref):
+    with pytest.raises(SystemExit, match="no tag"):
+        k8s.image_ref(ref)
+
+
+@pytest.mark.parametrize(("body", "expected"), [(b"<html>502 Bad Gateway</html>", "<html>502"), (b"", "")])
+def test_a_non_json_error_body_still_returns_the_status(monkeypatch, body, expected):
+    import io
+    import urllib.error
+
+    def refuse(url, timeout):
+        raise urllib.error.HTTPError(url, 502, "Bad Gateway", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(refuse))
+    status, data = k8s.http_json("http://127.0.0.1:1/health")
+    assert status == 502 and data["raw"].startswith(expected)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), [(b"<html>default backend</html>", {"raw": "<html>default backend</html>"}),
+                           (b"", {"raw": ""}), (b"[1, 2]", {"raw": [1, 2]}), (b'{"ok": true}', {"ok": True})],
+)  # fmt: skip
+def test_any_success_body_returns_a_dict(monkeypatch, body, expected):
+    import io
+
+    class Answer(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda url, timeout: Answer(body)))
+    assert k8s.http_json("http://127.0.0.1:1/health") == (200, expected)
+
+
+def test_pin_writes_and_succeeds_outside_the_repo(monkeypatch, tmp_path, capsys):
+    import argparse
+
+    monkeypatch.setattr(k8s, "image_tag", lambda image, prefix="": f"{image}:{prefix}0123456789ab")
+    monkeypatch.setattr(k8s, "postgres_version", lambda: "16.16")
+    out = tmp_path / "pinned"
+    assert k8s.cmd_pin(argparse.Namespace(out=out, overlay=OVERLAY)) == 0
+    pinned = yaml.safe_load((out / "kustomization.yaml").read_text())
+    assert (out / pinned["resources"][0]).resolve() == OVERLAY.resolve()
+    assert str(out) in capsys.readouterr().out
+
+
+def test_a_failed_migration_fails_at_once_with_its_logs(monkeypatch):
+    calls = []
+
+    def fake(*args, **kw):
+        calls.append(args)
+        if "logs" in args:
+            return "relation already exists\n"
+        return '[{"type":"Failed","status":"True","reason":"BackoffLimitExceeded"}]'
+
+    monkeypatch.setattr(k8s, "kubectl", fake)
+    monkeypatch.setattr(k8s.time, "sleep", lambda s: pytest.fail("polled again after the job had failed"))
+    with pytest.raises(SystemExit, match="(?s)BackoffLimitExceeded.*relation already exists"):
+        k8s.wait_job("realms-migrate", 900)
+    monkeypatch.setattr(k8s, "kubectl", lambda *a, **kw: '[{"type":"Complete","status":"True"}]')
+    k8s.wait_job("realms-migrate", 900)
+
+
+def test_a_probe_that_times_out_fails_cleanly_and_removes_its_pod(monkeypatch):
+    deleted = []
+
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(k8s.subprocess, "run", slow)
+    monkeypatch.setattr(k8s, "kubectl", lambda *a, **kw: deleted.append(a) or "")
+    first = k8s.reach("np-probe-stranger", False, "atlas-realms:x")
+    assert first.startswith("timed out")  # never "refused": a timeout is not a verdict
+    k8s.reach("np-probe-stranger", False, "atlas-realms:x")
+    pods = [a[a.index("pod") + 1] for a in deleted]
+    assert all(a[:4] == ("-n", k8s.NAMESPACE, "delete", "pod") for a in deleted)
+    assert len(pods) == 2 and pods[0] != pods[1]  # unique names: a leftover pod can't break the next run
+
+
+def test_the_smoke_verdicts_survive_python_O(monkeypatch):
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(k8s))
+    assert not [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+    with pytest.raises(SystemExit, match="FAILED: ticks lost"):
+        k8s.check(False, "ticks lost")
+
+
+def test_no_worker_pod_is_a_clear_failure(monkeypatch):
+    monkeypatch.setattr(k8s, "kubectl", lambda *a, **kw: "")
+    with pytest.raises(SystemExit, match="no tick worker pod for region cook-strait"):
+        k8s.worker_pods("cook-strait")
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/health", "data:,{}"])
+def test_http_json_opens_only_http_and_https(monkeypatch, url):
+    opened = []
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda *a, **k: opened.append(a)))
+    with pytest.raises(ValueError, match="non-http"):
+        k8s.http_json(url)
+    assert not opened
+
+
+class _Opener:
+    def __init__(self, open_) -> None:  # noqa: ANN001
+        self.open = open_
+
+
+@pytest.mark.parametrize("scheme", ["file", "ftp", "data"])
+def test_the_opener_has_no_handler_for_other_schemes(scheme):
+    # http_json checks the URL it is given, but a redirect goes through the opener alone
+    assert scheme not in k8s._OPENER.handle_open
+
+
+def test_install_cnpg_fetches_only_over_https(monkeypatch):
+    opened = []
+    monkeypatch.setattr(k8s, "CNPG_URL", "file:///etc/hostname")
+    monkeypatch.setattr(k8s.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(k8s, "_OPENER", _Opener(lambda *a, **k: opened.append(a)), raising=False)
+    with pytest.raises(SystemExit, match="non-https"):
+        k8s.install_cnpg()
+    assert not opened

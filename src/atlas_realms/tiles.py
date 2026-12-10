@@ -4,8 +4,9 @@
 
 Reads `<maps>/<style>/<job>/fantasy.pmtiles` (one archive per chunk, as argus-atlas writes them) and
 writes `<out>/<style>/<z>/<x>/<y>.png` plus `<out>/manifest.json`. A new chunk is only new files,
-so the output can sit behind a CDN as is. argus-atlas cuts neighbouring archives without overlap;
-a tile that two archives disagree on is an error. Place names (`labels.geojson`, written by
+so the output can sit behind a CDN as is; a tile already exported is rewritten when a re-bake changed
+it, and one the bake no longer has is removed. argus-atlas cuts neighbouring archives without overlap; a tile that two archives in this run
+disagree on is an error. Place names (`labels.geojson`, written by
 `argus-atlas labels --job` for one style's chunks) are merged into `<out>/labels.geojson`.
 
 Each style's manifest entry also says how it was painted (`bake`: recipe, preset, checkpoint, denoise, seeds, the
@@ -58,7 +59,7 @@ def bake_summary(jobs: list[dict]) -> dict:
     baked = [(j, j["bake"]) for j in jobs if j.get("bake")]
     bakes = [b for _, b in baked]
     params = [b.get("params") or {} for b in bakes]
-    seeds = [p["seed"] for p in params if isinstance(p.get("seed"), int)]
+    seeds = [s for p in params if isinstance(s := p.get("seed"), int) and not isinstance(s, bool)]  # True is an int
     builds = {
         (g.get("version"), g.get("commit"))
         for g in ((b.get("generator") or j.get("generator") or {}) for j, b in baked)
@@ -88,12 +89,27 @@ def bake_summary(jobs: list[dict]) -> dict:
     }
 
 
+def _prune(style_out: Path, keep: set[Tile]) -> None:
+    """Remove the z/x/y tiles an earlier export left that aren't in `keep`, old overviews included (they are rebuilt)."""
+    for p in style_out.glob("*/*/*.png"):
+        parts = (p.parent.parent.name, p.parent.name, p.stem)
+        if not all(v.isdecimal() for v in parts) or tuple(map(int, parts)) in keep:
+            continue
+        p.unlink()
+        for d in (p.parent, p.parent.parent):
+            if not any(d.iterdir()):
+                d.rmdir()
+
+
 def export_style(style_dir: Path, out: Path) -> tuple[set[Tile], dict]:
     """Write one style's tiles. Returns the chunks exported and the zoom range, bounds and bake summary seen."""
     chunks: set[Tile] = set()
     zooms: set[int] = set()
     bounds = [180.0, 90.0, -180.0, -90.0]
     jobs: list[dict] = []
+    # Tiles this run has already written. A file left by an earlier export is replaced; a second
+    # archive in this run that paints the same tile differently is the seam error.
+    written: set[tuple[int, int, int]] = set()
     for archive in sorted(style_dir.glob("*/fantasy.pmtiles")):
         job = _sidecar(archive.parent)
         chunk = _chunk_of(job)
@@ -105,12 +121,14 @@ def export_style(style_dir: Path, out: Path) -> tuple[set[Tile], dict]:
             h = Reader(source).header()
             for (z, x, y), data in all_tiles(source):
                 dst = out / style_dir.name / str(z) / str(x) / f"{y}.png"
-                if dst.exists() and dst.read_bytes() != data:
+                if (z, x, y) in written and dst.read_bytes() != data:
                     raise ValueError(
                         f"{style_dir.name} {z}/{x}/{y}: {archive.parent.name} disagrees with an earlier chunk"
                     )
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(data)
+                if not dst.exists() or dst.read_bytes() != data:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                written.add((z, x, y))
                 zooms.add(z)
         bounds = [
             min(bounds[0], h["min_lon_e7"] / 1e7),
@@ -119,6 +137,8 @@ def export_style(style_dir: Path, out: Path) -> tuple[set[Tile], dict]:
             max(bounds[3], h["max_lat_e7"] / 1e7),
         ]
         chunks.add(chunk)
+    if chunks:  # a style dir with no bake leaves the earlier export alone
+        _prune(out / style_dir.name, written)
     meta = {"minzoom": min(zooms, default=0), "maxzoom": max(zooms, default=0), "bounds": bounds}
     return chunks, {**meta, "bake": bake_summary(jobs)}
 

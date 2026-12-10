@@ -1,0 +1,44 @@
+/* The arena's chat panel, around the vendored agent runtime's own UI (its <style> is allowed by hash in the CSP).
+   Loaded by chat/mount.js when the chat opens. The runtime's colours come from its --ns-* variables. */
+#agent-app {
+  --ns-bg: transparent;
+  --ns-fg: var(--ink);
+  --ns-muted: var(--quiet);
+  --ns-border: var(--line);
+  --ns-panelbg: #1b1f25;
+  --ns-msgbg: #232831;
+  --ns-primary: #8a5a1c;
+  --ns-accent: #8a5a1c;
+  --ns-user-bg: #3a2c18;
+  --ns-user-fg: var(--ink);
+  --ns-header-bg: transparent;
+  --ns-header-fg: var(--ink);
+  --ns-font: var(--dh-font);
+  --ns-radius: 8px;
+  flex: 1;
+  min-height: 0;
+  color-scheme: dark;
+}
+
+/* One column: the panel is narrow, so the runtime's agents rail (one agent here) and its splitter go. The developer
+   view (execution log) replaces the chat in the same cell when it's on. */
+#agent-app .ns-app { grid-template-columns: minmax(0, 1fr); padding: 0; row-gap: 8px; height: 100%; }
+#agent-app .ns-app > * { grid-column: 1 !important; }
+#agent-app .ns-agents, #agent-app .ns-split, #agent-app .ns-splitter, #agent-app .ns-resizer { display: none !important; }
+#agent-app .ns-app[data-dev="true"] .ns-chat { display: none; }
+#agent-app input, #agent-app textarea, #agent-app select { background: #11141a; color: var(--ink); border-color: var(--line); }
+
+/* Stand-ins for the runtime's style="" attributes, which the CSP blocks (runtime/ui.js). */
+#agent-app #ns-newchat { background: transparent; color: var(--ns-muted); border: 1px solid var(--ns-border); }
+#agent-app .ns-log h3 { margin: 0; }
+#agent-app #ns-export { margin-left: auto; font-size: 11px; }
+#agent-app .ns-row pre { display: none; }
+
+/* The arena's confirmation for orders that spend coins (mount.js). */
+.chat-review { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; max-width: 26rem; }
+.chat-review h2 { font-size: 16px; margin: 0 0 6px; }
+.chat-review dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0; }
+.chat-review dt { color: var(--quiet); }
+.chat-review dd { margin: 0; }
+.chat-review pre { font-size: 11px; white-space: pre-wrap; }
+.chat-review .buttons { margin-top: 10px; }

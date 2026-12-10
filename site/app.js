@@ -47,9 +47,40 @@
 
   // tiles/areas.json lists the areas (each its own tile tree and styles); the frame is the island's outline.
   const areas = await (await fetch("tiles/areas.json")).json();
-  const byId = Object.fromEntries(areas.map((a) => [a.id, a]));
+  // No prototype: a hash or saved area such as "constructor" or "__proto__" must not look like an area.
+  const byId = Object.assign(Object.create(null), Object.fromEntries(areas.map((a) => [a.id, a])));
   const base = new URL(".", location.href).href;
-  const fromHash = decodeURIComponent(location.hash.slice(1));
+  // A malformed hash (#%, a cut-off escape) names no area rather than stopping the page.
+  const hashId = () => {
+    try { return decodeURIComponent(location.hash.slice(1)); } catch { return ""; }
+  };
+  // An area served from R2 (areas.json `remote`, the tile Worker) is described by its own manifest, fetched the first
+  // time it is shown: its styles, each style's layers (coast, inland: published as they are baked) and how each was
+  // painted. Anything published since the page was built shows without a rebuild. No sea mask, no tile index: the
+  // Worker answers 404 for a tile an archive doesn't hold.
+  const remotes = {};
+  const ready = (a) => {
+    if (!a.remote) return Promise.resolve(a);
+    remotes[a.id] ||= fetch(`${a.remote}/manifest.json`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`${a.id} manifest: ${r.status}`);
+        return r.json();
+      })
+      .then((m) => Object.assign(a, {
+        styles: m.styles.map((s) => s.name),
+        layers: Object.fromEntries(m.styles.map((s) => [s.name, s.layers])),
+        bake: Object.fromEntries(m.styles.map((s) => [s.name, s.bake])),
+        minzoom: m.minzoom, maxzoom: m.maxzoom, chunk_zoom: m.chunk_zoom, bounds: m.bounds,
+        labels: m.labels ? `${a.remote}/labels.geojson` : null,
+        version: m.generated_at,
+      }))
+      .catch((e) => {
+        delete remotes[a.id]; // asked again the next time the area is chosen
+        throw e;
+      });
+    return remotes[a.id];
+  };
+  const fromHash = hashId();
   let area = byId[fromHash] || byId[store.get("area")] || areas[0];
   // The sea mask (scripts/sea_mask.py, one per area): opaque on land and on the coastal sea, fading out by a few
   // kilometres offshore, so the painted chunks' open sea gives way to the basemap's ocean and the stepped block
@@ -93,15 +124,21 @@
   // Compact attribution opens when the basemap's credits arrive and folds into its (i) button on the first drag.
   // On a phone, where open it covers the bottom quarter of the map, it starts folded instead: the first time
   // MapLibre opens it, it is folded again before it is painted (so nothing shifts later). The (i) button opens it,
-  // and the credits line at the bottom of the map stays in view.
+  // and the credits line at the bottom of the map stays in view. Only MapLibre's own open is folded: once the player
+  // touches the control, whatever they open stays open.
   if (innerWidth <= 560) {
     const attrib = document.querySelector(".maplibregl-ctrl-attrib");
-    const fold = (_, seen) => {
-      if (!attrib.classList.contains("maplibregl-compact-show")) return;
+    const fold = () => {
+      if (!attrib.classList.contains("maplibregl-compact-show")) return false;
       attrib.classList.remove("maplibregl-compact-show");
-      seen?.disconnect();
+      return true;
     };
-    new MutationObserver(fold).observe(attrib, { attributes: true, attributeFilter: ["class"] });
+    if (!fold()) { // already open by now: folded, and nothing to watch for
+      const folder = new MutationObserver(() => { if (fold()) folder.disconnect(); });
+      folder.observe(attrib, { attributes: true, attributeFilter: ["class"] });
+      // Capture, so it stops before MapLibre's own click handler toggles the panel.
+      for (const ev of ["pointerdown", "keydown"]) attrib.addEventListener(ev, () => folder.disconnect(), { capture: true });
+    }
   }
   await new Promise((r) => map.on("load", r));
 
@@ -118,13 +155,29 @@
   const have = {};
   const index = async (a, name) => {
     const k = a.id + "/" + name;
-    have[k] ||= fetch(`tiles/${k}/index.json${v(a)}`).then((r) => r.json()).then((l) => new Set(l));
+    have[k] ||= fetch(`tiles/${k}/index.json${v(a)}`)
+      .then((r) => {
+        if (!r.ok) throw new Error(`tile index ${k}: ${r.status}`);
+        return r.json();
+      })
+      .then((l) => new Set(l))
+      .catch((e) => {
+        delete have[k]; // not cached: the next tile asks again
+        throw e;
+      });
     return have[k];
   };
   const EMPTY = new ImageData(256, 256);
   maplibregl.addProtocol("realms", async (params, abort) => {
     const [, id, name, key] = params.url.match(/^realms:\/\/([^/]+)\/([^/]+)\/(\d+\/\d+\/\d+)$/);
     const a = byId[id];
+    if (a.remote) { // name is <layer>-<style>?v=<archive version>
+      const r = await fetch(`${a.remote}/${name.replace("?", `/${key}.png?`)}`, { signal: abort.signal });
+      // 204: no painting there (open sea, or land not baked yet); 404: the layer isn't published (yet).
+      if (r.status === 204 || r.status === 404) return { data: await createImageBitmap(EMPTY) };
+      if (!r.ok) throw new Error(`tile ${id}/${name}/${key}: ${r.status}`);
+      return { data: await r.arrayBuffer() };
+    }
     const [have, mask] = await Promise.all([index(a, name), seaMask(a)]);
     if (!have.has(key) || mask?.clear.has(key)) return { data: await createImageBitmap(EMPTY) };
     const r = await fetch(`${base}tiles/${id}/${name}/${key}.png${v(a)}`, { signal: abort.signal });
@@ -132,12 +185,15 @@
     if (!mask || mask.full.has(key)) return { data: await r.arrayBuffer() };
     const img = await createImageBitmap(await r.blob());
     const [z, x, y] = key.split("/").map(Number), s = 256 * 2 ** (mask.zoom - z);
-    const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
-    g.drawImage(img, 0, 0, 256, 256);
-    img.close();
-    g.globalCompositeOperation = "destination-in";
-    g.drawImage(mask.img, x * s - mask.x * 256, y * s - mask.y * 256, s, s, 0, 0, 256, 256);
-    return { data: c.transferToImageBitmap() };
+    try {
+      const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
+      g.drawImage(img, 0, 0, 256, 256);
+      g.globalCompositeOperation = "destination-in";
+      g.drawImage(mask.img, x * s - mask.x * 256, y * s - mask.y * 256, s, s, 0, 0, 256, 256);
+      return { data: c.transferToImageBitmap() };
+    } finally {
+      img.close(); // released on the error path too
+    }
   });
 
   // Place names (argus-atlas labels, from OSM): one GeoJSON per area, drawn above every style. Each chunk labels
@@ -193,26 +249,53 @@
     showNames(a);
   }
   // A style's source and layer are added the first time it is chosen, so only the shown style is ever set up.
+  // A remote style has one per layer, in the manifest's order (coast first), each added under the one before so the
+  // coast's finer painting lies on top; a coarser layer is overzoomed past its own maxzoom.
+  const paintId = (a, name) => `paint-${a.id}-${name}`;
   function addStyle(a, name) {
-    const id = `paint-${a.id}-${name}`;
-    if (map.getLayer(id)) return;
-    map.addSource(id, {
-      type: "raster", tiles: [`realms://${a.id}/${name}/{z}/{x}/{y}`], tileSize: 256,
-      minzoom: a.minzoom, maxzoom: a.maxzoom, bounds: a.bounds, attribution: a.attribution,
-    });
-    map.addLayer({
-      id, type: "raster", source: id,
-      layout: { visibility: "none" },
-      paint: { "raster-opacity": peeking ? 0 : Number($("opacity").value) / 100, "raster-fade-duration": 0 },
-    }, firstSymbol);
-    layers.push(id);
+    const id = paintId(a, name);
+    if (layers.includes(id) || layers.some((l) => l.startsWith(id + "--"))) return;
+    const parts = a.remote
+      ? a.layers[name].map((ly) => ({
+        id: `${id}--${ly.layer}`, minzoom: ly.minzoom, maxzoom: ly.maxzoom, bounds: ly.bounds,
+        tiles: `realms://${a.id}/${ly.layer}-${name}?v=${encodeURIComponent(ly.version)}/{z}/{x}/{y}`,
+      }))
+      : [{ id, minzoom: a.minzoom, maxzoom: a.maxzoom, bounds: a.bounds, tiles: `realms://${a.id}/${name}/{z}/{x}/{y}` }];
+    let above = firstSymbol;
+    for (const p of parts) {
+      map.addSource(p.id, {
+        type: "raster", tiles: [p.tiles], tileSize: 256,
+        minzoom: p.minzoom, maxzoom: p.maxzoom, bounds: p.bounds, attribution: a.attribution,
+      });
+      map.addLayer({
+        id: p.id, type: "raster", source: p.id,
+        layout: { visibility: "none" },
+        paint: { "raster-opacity": peeking ? 0 : Number($("opacity").value) / 100, "raster-fade-duration": 0 },
+      }, above);
+      above = p.id;
+      layers.push(p.id);
+    }
   }
-  function chooseArea(id) {
+  async function chooseArea(id) {
     area = byId[id];
     store.set("area", id);
     history.replaceState(null, "", "#" + id);
-    showArea(area);
     for (const b of $("areas").children) b.setAttribute("aria-pressed", String(b.dataset.area === id));
+    try {
+      await ready(area);
+    } catch (e) {
+      console.warn(e);
+      for (const id of layers) { map.removeLayer(id); map.removeSource(id); }
+      layers = [];
+      map.fitBounds(area.frame, { padding: padding() });
+      $("styles").replaceChildren();
+      $("made-steps").replaceChildren();
+      $("made-params").textContent = "This area's tiles can't be reached just now. Try again in a minute.";
+      $("made-build").replaceChildren();
+      return;
+    }
+    if (area.id !== id) return; // another area was chosen while this one loaded
+    showArea(area);
     $("styles").replaceChildren(...area.styles.map((name) => {
       const b = document.createElement("button");
       b.type = "button"; b.textContent = name; b.dataset.style = name;
@@ -246,6 +329,12 @@
   // (areas.json `bake`), each command linked to its section of the docs page, /docs/ (`docs`, anchors checked by the build).
   const el = (tag, text, attrs = {}) => Object.assign(document.createElement(tag), attrs, text == null ? {} : { textContent: text });
   const several = (v) => (v || []).join(" / ");
+  // A docs link, or plain text when the area's manifest has no anchor for it (never href="undefined").
+  const docLink = (content, href) => {
+    const node = href ? el("a", null, { href }) : el("span");
+    node.append(content);
+    return node;
+  };
   function recipeOf(a, name) {
     const b = (a.bake || {})[name];
     if (!b || !b.recipe?.length) return "";
@@ -256,13 +345,12 @@
   function styleTip(a, name) {
     const b = (a.bake || {})[name];
     if (!b || !b.recipe?.length) return "";
-    return `${recipeOf(a, name)}, preset ${several(b.preset) || "none"}, ${b.lora?.length ? `LoRA ${several(b.lora)}` : "no LoRA"}`;
+    // Not recipeOf(): it already adds the preset when it differs, which would name it twice here.
+    return `Recipe ${several(b.recipe)}, preset ${several(b.preset) || "none"}, ${b.lora?.length ? `LoRA ${several(b.lora)}` : "no LoRA"}`;
   }
   function step(a, cmd, text, href, extra) {
     const li = el("li");
-    const link = el("a", null, { href });
-    link.append(el("code", `argus-atlas ${cmd}`));
-    li.append(link, ` ${text}`);
+    li.append(docLink(el("code", `argus-atlas ${cmd}`), href), ` ${text}`);
     if (extra) li.append(...extra);
     return li;
   }
@@ -282,9 +370,15 @@
     const one = b.chunks === 1;
     steps.push(step(a, "chunk", `painted ${one ? "one chunk" : `${b.chunks} chunks`} (z${several(c.zoom)} tiles, ` +
       `${several(c.size)} px plus a ${several(c.margin)} px margin)${one ? "" : ", each with its baked neighbours in view,"} and `,
-      d.chunk, [el("a", b.aligned ? `the alignment gate passed ${one ? "it" : "every one"}` : "the alignment gate", { href: d.gate }), "."]));
+      d.chunk, [docLink(b.aligned ? `the alignment gate passed ${one ? "it" : "every one"}` : "the alignment gate", d.gate), "."]));
     if (cmds.has("labels")) steps.push(step(a, "labels", "added the place names, drawn on top in a real font.", d.labels));
-    steps.push(el("li", "This site's export joined the chunks into one tile tree, with coarser zooms shrunk from them."));
+    if (a.remote) {
+      const parts = (a.layers?.[name] || []).map((ly) => `${ly.layer} (${ly.chunks} chunks at z${ly.chunk_zoom})`);
+      steps.push(step(a, "mosaic", `joined each layer's chunks into one archive, with coarser zooms shrunk from them: ` +
+        `${parts.join(", ")}. Layers still being baked are published as they grow.`, d.mosaic || d.block));
+    } else {
+      steps.push(el("li", "This site's export joined the chunks into one tile tree, with coarser zooms shrunk from them."));
+    }
     $("made-steps").replaceChildren(...steps);
 
     const seeds = b.seeds ? (b.seeds[0] === b.seeds[1] ? `seed ${b.seeds[0]}` : `seeds ${b.seeds[0]}–${b.seeds[1]}, one per chunk`) : "";
@@ -299,9 +393,9 @@
     build.replaceChildren();
     if (built.length) {
       build.append(`Baked with argus-atlas ${built.map((g) => `${g.version} (${g.commit.slice(0, 7)})`).join(", ")}: `,
-        el("a", "read its docs", { href: d.overview }), ".");
+        docLink("read its docs", d.overview), ".");
     } else {
-      build.append("Baked with an argus-atlas build that recorded no version. ", el("a", "The argus-atlas docs", { href: d.overview }), ".");
+      build.append("Baked with an argus-atlas build that recorded no version. ", docLink("The argus-atlas docs", d.overview), ".");
     }
   }
 
@@ -311,14 +405,15 @@
     if (area.docs?.gate) $("fade-docs").href = area.docs.gate;
     store.set("style", name);
     addStyle(area, name);
-    for (const id of layers) map.setLayoutProperty(id, "visibility", id === `paint-${area.id}-${name}` ? "visible" : "none");
+    const shown = paintId(area, name);
+    for (const id of layers) map.setLayoutProperty(id, "visibility", id === shown || id.startsWith(shown + "--") ? "visible" : "none");
     for (const b of $("styles").children) {
       b.setAttribute("aria-pressed", String(b.dataset.style === name));
       if (b.dataset.style === name) b.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
     edgeHint();
   }
-  chooseArea(area.id);
+  await chooseArea(area.id);
   $("opacity").oninput = applyOpacity;
   const peek = (on) => { peeking = on; applyOpacity(); };
   // Hold space anywhere except on a control that uses space itself (the map canvas counts as anywhere).
@@ -336,7 +431,7 @@
   });
   btn.addEventListener("keyup", (ev) => { if (ev.code === "Space" || ev.key === "Enter") { ev.preventDefault(); peek(false); } });
   addEventListener("hashchange", () => {
-    const id = decodeURIComponent(location.hash.slice(1));
+    const id = hashId();
     if (byId[id] && id !== area.id) chooseArea(id);
   });
   applyOpacity();

@@ -1,0 +1,13 @@
+# Atlas tile server (src/worker.js). Deploy: npm ci && npx wrangler deploy (docs/deploy.md section 9).
+# Needs CLOUDFLARE_API_TOKEN (Workers Scripts edit, Workers Routes edit, zone DNS edit for the custom domain)
+# and CLOUDFLARE_ACCOUNT_ID in the environment.
+name = "atlas-tiles"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+routes = [{ pattern = "tiles.dragonhound.dev", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "MAPS"
+bucket_name = "argus-realms-maps"

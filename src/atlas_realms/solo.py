@@ -14,25 +14,26 @@ from pathlib import Path
 
 import h3
 
-from atlas_realms.bots import PERSONALITIES, Bot, decide
+from atlas_realms.bots import PERSONALITIES, Bot, decide, odds
 from atlas_realms.fog import fog_geojson
 from atlas_realms.news import STRAIT, digest, events_of
-from atlas_realms.rules.chunks import at_zoom
 from atlas_realms.rules.classes import CLASSES
 from atlas_realms.rules.tunables import DEFAULT, Tunables
-from atlas_realms.seed import land_cells, plan_hexes, sea_chunks
+from atlas_realms.seed import land_cells, plan_hexes, ready_chunks
 from atlas_realms.tick.engine import (
     SERVICES,
     BattleRecord,
-    city_base,
+    city_price,
+    coins_shown,
+    contract_ticks,
     flip_needed,
     garrison_max,
     hex_income_per_hour,
     hunt_left,
     nemesis_of,
     price_factor,
+    quote,
     run_tick,
-    service_base,
     shield_left,
     shield_ready_in,
 )
@@ -53,11 +54,8 @@ DEFAULT_ROSTER = ("settler", "raider", "warden", "corsair", "sapper", "jackal", 
 
 
 def build_world(manifest: dict, outline: Path, spawns: list[tuple[float, float]], t: Tunables = DEFAULT) -> World:
-    """The solo world: the baked chunks plus the open sea inside the painted block (`sea_chunks`), which needs no
-    painting, so a strait between baked coasts is open water to play on rather than fog. Chunks baked at another zoom
-    (Iceland's z7) are mapped onto the game's chunk zoom first."""
-    baked = at_zoom(manifest["ready_chunks"], t.chunk_zoom)
-    ready = baked | sea_chunks(baked, outline, t.chunk_zoom)
+    """The solo world, on the chunks `ready_chunks` gives: the baked ones plus the open sea inside the painted block."""
+    ready = ready_chunks(manifest, outline, t)
     rows = plan_hexes(ready, land_cells(outline, t.h3_resolution), spawns, t)
     hexes = {
         r["h3"]: Hex(h3=r["h3"], zone=r["zone"], terrain=r["terrain"], tier=r["tier"], playable=r["playable"])
@@ -175,6 +173,29 @@ class Session:
         w = self.world
         cities = {c: (h.name, h.tier or 1) for c, h in w.hexes.items()}
         return digest(self.events, self.names, HUMAN, since, w.tick, cities, self.desk)
+
+    def odds(self) -> dict:
+        """Your chances against every other unit on the map, as the engine would fight it: `win` attacking it where it
+        stands, `lost` the chance it wins outright attacking you where you stand. Read only: `bots.odds` is a pure,
+        memoised estimate on fixed dice, so asking never changes the game."""
+        w, t = self.world, self.t
+        me = w.units[HUMAN]
+        out = []
+        if me.on_map:
+            for u in sorted(w.units.values(), key=lambda u: u.id):
+                if u.user_id == HUMAN or not u.on_map:
+                    continue
+                out.append(
+                    {
+                        "user": u.user_id,
+                        "hex": u.hex,
+                        "hp": u.hp,
+                        "shield": u.shield_hp,
+                        "win": odds(w, me, u, t),
+                        "lost": odds(w, u, me, t),
+                    }
+                )
+        return {"tick": w.tick, "on_map": me.on_map, "shielded": me.shield_hp > 0, "odds": out}
 
     def set_look(self, look: str) -> None:
         if look not in SHIELD_LOOKS:
@@ -308,17 +329,18 @@ class Session:
             jobs = [c for c in open_ if c.bot == bot and c.kind != "protect"]
             end = w.tick
             for c in sorted(jobs, key=lambda c: c.id):
-                end = c.began + c.minutes if c.status == "active" else max(end, c.start) + c.minutes
+                run = contract_ticks(c, t)
+                end = c.began + run if c.status == "active" else max(end, c.start) + run
             return end
 
         bots = {}
         for b in self.bots:
             bots[b.user_id] = {
-                "quotes": {k: round(service_base(w, b.user_id, k, t) * factor, 1) for k in SERVICES},
+                "quotes": {k: coins_shown(quote(w, HUMAN, b.user_id, k, t)) for k in SERVICES},
                 "free_in": free_at(b.user_id) - w.tick,  # minutes until a new job would start
             }
         city_prices = {
-            c: round(city_base(h, w.tick, t) * factor, 1)
+            c: coins_shown(city_price(w, HUMAN, h, w.tick + 1, t))  # at the tick that applies an order
             for c, h in w.hexes.items()
             if h.owner_id is not None and w.users[h.owner_id].bot
         }
@@ -333,7 +355,7 @@ class Session:
                 "target": c.target_user,
                 "target_clan": c.target_clan,
                 "starts_in": None if c.status == "active" else max(0, c.start - w.tick),
-                "ends_in": c.began + c.minutes - w.tick if c.status == "active" else None,
+                "ends_in": c.began + contract_ticks(c, t) - w.tick if c.status == "active" else None,
             }
             for c in sorted(w.contracts.values(), key=lambda c: c.id)
             if c.status in ("queued", "active") or (c.hirer == HUMAN and c.id > max(w.contracts, default=0) - 20)

@@ -28,19 +28,26 @@ const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
 // Touch wording and long-press follow the input device, not the screen width: a coarse pointer without hover.
 const TOUCH = matchMedia("(pointer: coarse), (hover: none)");
 const worker = new Worker("worker.mjs", { type: "module" });
-const waiting = new Map();
-let nextId = 1, lastSave = 0;
+const waiting = new Map(); // request id -> { resolve, reject }
+let nextId = 1, lastSave = 0, engineDown = null;
+// A worker that errors or dies answers nothing more: every request still waiting, and every later one, fails with
+// this, so no await (poll's above all) hangs for ever.
+function engineStopped(why) {
+  engineDown = new Error(`The game engine stopped (${why || "unknown error"}): reload the page to carry on`);
+  for (const w of waiting.values()) w.reject(engineDown);
+  waiting.clear();
+}
 const ready = new Promise((resolve, reject) => {
   worker.onmessage = ({ data }) => {
     if (data.id !== undefined) {
       const w = waiting.get(data.id);
       waiting.delete(data.id);
-      if (w) w(JSON.parse(data.res));
+      if (w) w.resolve(JSON.parse(data.res));
     } else if (data.progress) loading(data.progress);
     else if (data.ready) { loading({ step: "ready" }); resolve(); }
-    else if (data.fatal) { loadFailed(data.fatal); reject(new Error(data.fatal)); }
+    else if (data.fatal) { loadFailed(data.fatal); reject(new Error(data.fatal)); engineStopped(data.fatal); }
   };
-  worker.onerror = (e) => { loadFailed(e.message); reject(e); };
+  worker.onerror = (e) => { loadFailed(e.message); reject(e); engineStopped(e.message); };
 });
 
 // -- loading card -------------------------------------------------------------------------------
@@ -129,9 +136,10 @@ async function quotes() {
 }
 
 function rpc(req) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    if (engineDown) { reject(engineDown); return; }
     const id = nextId++;
-    waiting.set(id, resolve);
+    waiting.set(id, { resolve, reject });
     worker.postMessage({ id, req: { ...req, now: Date.now() / 1000 } });
   });
 }
@@ -161,7 +169,10 @@ async function restore(blob) {
   return r.body;
 }
 
-function colorOf(userId) { return COLORS[(userId - 1) % COLORS.length]; }
+function colorOf(userId) {
+  if (look.color && lastState && userId === lastState.you) return look.color; // your look
+  return COLORS[(userId - 1) % COLORS.length];
+}
 
 function clock(tick) {
   const minutes = tick; // one tick is one game minute
@@ -213,9 +224,9 @@ function initMap() {
 
 const FOG = "#0d0f13"; // the game's fog colour; the mist image (fog-<region>.webp) is built around it
 
-// The painted map's native detail, but at least z10 so hexes and units stay readable where the bake is coarse
-// (Iceland is painted to z9; MapLibre stretches its tiles one zoom further).
-function maxZoom() { return Math.max(manifest.maxzoom, 10); }
+// The painted map's native detail and no further: stretched tiles go soft. Hexes stay readable at every region's
+// limit (a res-5 hex is ~140 px across at z9 on Iceland).
+function maxZoom() { return manifest.maxzoom; }
 
 // The chosen theme, if this region has it; else the region's first.
 function chosenStyle() {
@@ -237,7 +248,27 @@ function setSea(name) {
   const s = manifest.styles.find((x) => x.name === name);
   if (manifest.placeholder || !s) return;
   map.setPaintProperty("sea", "background-color", s.sea || FOG);
+  map.setPaintProperty("hex-line", "line-color", hexLineColor(s.sea));
   if (s.sea_texture && map.hasImage(`sea-${s.name}`)) map.setPaintProperty("sea", "background-pattern", `sea-${s.name}`);
+}
+
+// The plain grid: dark on light paintings, light on dark ones (cyberpunk), judged by the theme's sea colour.
+function hexLineColor(sea) {
+  const [r, g, b] = (sea || "#808080").match(/[0-9a-f]{2}/gi).map((h) => (parseInt(h, 16) / 255) ** 2.2);
+  const plain = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.05 ? "rgba(214, 244, 255, 0.6)" : "#1d1d1d";
+  return ["case", ["has", "color"], ["get", "color"], plain];
+}
+
+// The plain grid fades out as the hexes shrink on screen, from HEX_PX_FULL wide to HEX_PX_GONE; owned hexes keep their
+// borders. Zooms from the region's latitude: a res-5 hex is about HEX_M across.
+const HEX_M = 18000, HEX_PX_GONE = 16, HEX_PX_FULL = 56;
+function hexLineOpacity() {
+  const [, s, , n] = manifest.bounds;
+  const mpp0 = 156543.03 * Math.cos(((s + n) / 2) * Math.PI / 180); // metres per pixel at z0
+  const at = (px) => Math.log2((px * mpp0) / HEX_M);
+  return ["interpolate", ["linear"], ["zoom"],
+    at(HEX_PX_GONE), ["case", ["has", "color"], 0.75, 0],
+    at(HEX_PX_FULL), 0.75];
 }
 
 function addLayers() {
@@ -312,9 +343,9 @@ function addLayers() {
   map.addLayer({
     id: "hex-line", type: "line", source: "hexes", filter: ["get", "playable"],
     paint: {
-      "line-color": ["case", ["has", "color"], ["get", "color"], "#1d1d1d"],
+      "line-color": hexLineColor(manifest.styles.find((s) => s.name === chosen)?.sea),
       "line-width": ["case", ["has", "color"], 2.5, 0.8],
-      "line-opacity": 0.75,
+      "line-opacity": hexLineOpacity(),
     },
   });
   // MapLibre can't vary line-dasharray by feature, so spawn zones get their own dashed layer.
@@ -339,23 +370,29 @@ function addLayers() {
     layout: { "text-field": ["get", "point_count_abbreviated"], "text-size": 13, "text-font": ["Noto Sans Regular"] },
     paint: { "text-color": "#ffffff" },
   });
+  // Sprites shrink as you zoom out, so one never covers the next hex (a tap there must still move you).
+  const spriteSize = ["interpolate", ["linear"], ["zoom"], 7.5, 0.5, 9.5, 1];
+  const below = (em) => ["interpolate", ["linear"], ["zoom"], 9, ["literal", [0, em * 0.875]], 9.5, ["literal", [0, em]]];
   const unitLayout = {
-    "icon-image": ["get", "icon"], "icon-allow-overlap": true, "icon-ignore-placement": true,
+    "icon-image": ["get", "icon"], "icon-size": spriteSize, "icon-allow-overlap": true, "icon-ignore-placement": true,
     // Names only once zoomed in far enough to read them.
     "text-field": ["step", ["zoom"], "", 9, ["get", "label"]],
-    "text-size": 12, "text-offset": [0, 2.1], "text-anchor": "top",
+    "text-size": 12, "text-offset": below(2.6), "text-anchor": "top",
     "text-font": ["Noto Sans Regular"], "text-allow-overlap": true,
   };
   const unitPaint = { "text-color": "#ffffff", "text-halo-color": "#000000", "text-halo-width": 1.5 };
   // Health bars sit just under each sprite, as their own layer because a symbol carries one icon.
   const hpLayout = {
-    "icon-image": ["get", "hpIcon"], "icon-offset": [0, 13], "icon-anchor": "top",
+    "icon-image": ["get", "hpIcon"], "icon-size": spriteSize, "icon-offset": [0, 22], "icon-anchor": "top",
     "icon-allow-overlap": true, "icon-ignore-placement": true,
   };
   map.addLayer({ id: "unit-hp", type: "symbol", source: "units", filter: ["!", ["has", "point_count"]], layout: hpLayout });
-  map.addLayer({ id: "you-hp", type: "symbol", source: "you", layout: { ...hpLayout, "icon-offset": [0, 17] } });
+  map.addLayer({ id: "you-hp", type: "symbol", source: "you", layout: { ...hpLayout, "icon-offset": [0, 31] } });
   map.addLayer({ id: "units", type: "symbol", source: "units", filter: ["!", ["has", "point_count"]], layout: unitLayout, paint: unitPaint });
-  map.addLayer({ id: "you", type: "symbol", source: "you", layout: unitLayout, paint: unitPaint });
+  map.addLayer({
+    id: "you", type: "symbol", source: "you", paint: unitPaint,
+    layout: { ...unitLayout, "text-offset": below(3.2) },
+  });
   // The card closes on a click anywhere but a sprite (MapLibre's own closeOnClick would also fire on those).
   map.on("click", (e) => {
     if (popup && !map.queryRenderedFeatures(e.point, { layers: ["units", "you"] }).length) popup.remove();
@@ -477,10 +514,13 @@ function draw(st) {
       geometry: { type: "Point", coordinates: [lng + r * Math.cos(a) * 1.3, lat + r * Math.sin(a)] },
       properties: {
         // A shielded unit sits in a bubble, in its player's shield look.
-        icon: `unit:${u.class}:${colorOf(u.user_id)}:${u.user_id === st.you ? "you" : "bot"}:${u.shield ? looks.get(u.user_id) || meta.shield_looks.plain : ""}`,
+        icon: unitId(
+          u.class, colorOf(u.user_id), u.user_id === st.you ? "you" : "bot",
+          u.shield ? looks.get(u.user_id) || meta.shield_looks.plain : "", faceOf(u), u.user_id === st.you ? look : {},
+        ),
         you: u.user_id === st.you,
         user_id: u.user_id,
-        hpIcon: ((h) => `hp:${Math.round(h.pct / 5) * 5}:${u.user_id === st.you ? 34 : 28}:${h.colour}`)(health(u)),
+        hpIcon: ((h) => `hp:${Math.round(h.pct / 5) * 5}:${u.user_id === st.you ? 44 : 34}:${h.colour}`)(health(u)),
         label: `${names.get(u.user_id)}${u.kills ? ` ★${u.kills}` : ""}`,
       },
     });
@@ -496,30 +536,359 @@ function draw(st) {
 }
 
 // -- unit sprites ------------------------------------------------------------------------------
-// A token tinted in the player's colour with a white emblem for the unit's class. Yours is a shield
-// with a gold rim; bots are round. Drawn on a canvas on first use, so there are no sprite files.
+// 24×24 chibi characters in a 16-bit style, nearest-neighbour scaled, facing the way they walk: front
+// (south), back (north) and a profile (east; west is mirrored). Each is a head and a prop per class over a
+// shared body. `P`, `p` and `d` are the player's colour and a light and dark shade of it; the rest is a
+// fixed palette, so a class stays readable in every colour. Yours is larger, with a gold outline. Drawn on
+// a canvas on first use, so there are no sprite files.
 
-const EMBLEMS = {
-  barbarian(c) { // axe
-    c.lineWidth = 3; c.beginPath(); c.moveTo(-6, 9); c.lineTo(5, -8); c.stroke();
-    c.beginPath(); c.moveTo(1, -10); c.quadraticCurveTo(12, -9, 9, 2); c.lineTo(3, -4); c.closePath(); c.fill();
+const PIX = {
+  o: "#2a1c20", // outline
+  s: "#fcd4a4", t: "#e0a070", c: "#f4a088", // skin, skin shade, blush
+  e: "#283c78", w: "#ffffff", // eyes, highlight / white cloth
+  W: "#c4ccdc", // white cloth shade
+  m: "#eef2f8", k: "#a8b2c4", K: "#626c80", // metal light, mid, dark
+  l: "#b07040", L: "#6c3c24", // leather / wood
+  g: "#f8d040", G: "#b8801c", // gold
+  r: "#e03838", R: "#982020", // red
+  u: "#f0e4c8", U: "#b8a47c", // horn, fur
+  n: "#38405c", N: "#1e2236", // navy, black cloth
+  f: "#f89028", y: "#fff07a", // flame
+};
+
+// Hair colour per class (H light, h mid, j dark); a = sleeve colour (P/p by default).
+const HAIR = {
+  barbarian: ["#f88848", "#d05020", "#8c3014"],
+  marine: ["#7a5638", "#523420", "#341e12"],
+  medic: ["#fce07c", "#e8b040", "#b07820"],
+  saboteur: ["#5c5c6c", "#3c3c48", "#24242c"],
+  tank: ["#7a5638", "#523420", "#341e12"],
+};
+
+const half = (rows) => rows.map((r) => r + [...r].reverse().join(""));
+
+// Body, rows 12-23. Front and back are symmetric halves; the side faces east (west is mirrored).
+const BODY = {
+  s: half([
+    "......oPPPPP",
+    ".....oaPpppp",
+    "....oaaopppp",
+    "....oaaoPppp",
+    "....ossoLLLg",
+    "....ottopppp",
+    ".....oodpppp",
+    "......odpppp",
+    "......oddddd",
+    "......olLLo.",
+    "......oLLLo.",
+    ".......ooo..",
+  ]),
+  n: half([
+    "......oppppp",
+    ".....oappppp",
+    "....oaaopppp",
+    "....oaaopppd",
+    "....ossoLLLL",
+    "....ottopppp",
+    ".....oodpppp",
+    "......odpppp",
+    "......oddddd",
+    "......olLLo.",
+    "......oLLLo.",
+    ".......ooo..",
+  ]),
+  e: [
+    "........oPPPPPo.........",
+    ".......oPppppppo........",
+    ".......oppaaappo........",
+    ".......oppaaappo........",
+    ".......oLLossoLo........",
+    ".......opponnopo........",
+    ".......odppooppo........",
+    ".......odpppppdo........",
+    ".......oddddddo.........",
+    "........olLoLLo.........",
+    "........oLLoLLLo........",
+    ".........oo.ooo.........",
+  ],
+};
+
+// Heads, rows 0-11.
+const HEAD = {
+  barbarian: {
+    s: half([
+      "..oo........",
+      ".ouo........",
+      ".ouUo...oooo",
+      ".oUUo.oommmm",
+      "..oUUommmmmm",
+      "...ooKkkkkkk",
+      "...oHKKKKKKK",
+      "..ohHhssssss",
+      "..ohhseessss",
+      "..ohhsweesss",
+      "...ohjsccsss",
+      "....ojjjjjjj",
+    ]),
+    n: half([
+      "..oo........",
+      ".ouo........",
+      ".ouUo...oooo",
+      ".oUUo.oommmm",
+      "..oUUommmmmm",
+      "...ooKkkkkkk",
+      "...ohKKKKKKK",
+      "..ohHhhhhhhh",
+      "..ohhHhhhhhh",
+      "..ohhhhhhhhh",
+      "...ohjhhjhhh",
+      "....ojojjjoj",
+    ]),
+    e: [
+      "..............oo........",
+      ".............ouo........",
+      "........ooooouUo........",
+      "......oommmmouUo........",
+      ".....ommmmmmoUUo........",
+      "....oHkkkkkkkoo.........",
+      "...ohHKKKKKKKKo.........",
+      "...ohHhhhsssssso........",
+      "..ohhhhhssseesso........",
+      "..ohhjhhssswesso........",
+      "...ohhhjjscssjjo........",
+      "....ooojjjjjjjo.........",
+    ],
   },
-  marine(c) { // anchor
-    c.lineWidth = 2.5; c.beginPath(); c.moveTo(0, -6); c.lineTo(0, 9); c.moveTo(-5, -3); c.lineTo(5, -3); c.stroke();
-    c.beginPath(); c.arc(0, -8.5, 2.5, 0, 2 * Math.PI); c.stroke();
-    c.beginPath(); c.arc(0, 2, 8, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+  marine: {
+    s: half([
+      "............",
+      "......oooooo",
+      "....oonnnnnn",
+      "...onnnnnnng",
+      "..onnnnnnngg",
+      "..oGGGGGGGGG",
+      "...ohhhhhhhh",
+      "...ohhHhshhs",
+      "...ohsseesss",
+      "...ohsweesss",
+      "....oscsssss",
+      ".....oosssss",
+    ]),
+    n: half([
+      "............",
+      "......oooooo",
+      "....oonnnnnn",
+      "...onnnnnnnn",
+      "..onnnnnnnnn",
+      "..oGGGGGGGGG",
+      "...ohhhhhhhh",
+      "...ohhHhhhhh",
+      "...ohhhhhhhh",
+      "...ohhhhhhhh",
+      "....ojhhjhhh",
+      ".....oojjjjj",
+    ]),
+    e: [
+      "........................",
+      "........oooooooo........",
+      "......oonnnnnnnnoo......",
+      ".....onnnnnnnggnnno.....",
+      "....onnnnnnngggnnnno....",
+      "...oGGGGGGGGGGGGGGGGo...",
+      "....ohhhhhhhhhhhhho.....",
+      "...ohhHhhhhhsssssso.....",
+      "...ohhhhhhssseesso......",
+      "...ohhhhhhsssweesso.....",
+      "....ohhhhhsscsssso......",
+      ".....ooojjooossoo.......",
+    ],
   },
-  medic(c) { // cross
-    c.fillRect(-2.5, -9, 5, 18); c.fillRect(-9, -2.5, 18, 5);
+  medic: {
+    s: half([
+      "............",
+      "........oooo",
+      "......oowwww",
+      ".....owwwwrr",
+      "....owwwwwrr",
+      "....oWwwwrrr",
+      "...ohWWWWWWW",
+      "...ohHhhhhhs",
+      "...ohsseesss",
+      "...ohsweesss",
+      "....oscsssss",
+      ".....oosssss",
+    ]),
+    n: half([
+      "............",
+      "........oooo",
+      "......oowwww",
+      ".....owwwwww",
+      "....owwwwwww",
+      "....oWwwwwww",
+      "...ohWWWWWWW",
+      "...ohHhhhhhh",
+      "...ohhHhhhhh",
+      "...ohhhhhhhh",
+      "....ojhhjhhh",
+      ".....oojjjjj",
+    ]),
+    e: [
+      "........................",
+      ".........oooooo.........",
+      ".......oowwwwwwoo.......",
+      "......owwwwwrwwwwo......",
+      ".....owwwwwrrrwwwwo.....",
+      ".....oWwwwwwrwwwwwo.....",
+      "....ohWWWWWWWWWWWWo.....",
+      "...ohhHhhhhsHhssso......",
+      "...ohhhhhhssseesso......",
+      "...ohhhhhhsssweesso.....",
+      "....ohhhhhsscsssso......",
+      ".....ooojjooossoo.......",
+    ],
   },
-  saboteur(c) { // dagger
-    c.beginPath(); c.moveTo(0, -11); c.lineTo(3, 2); c.lineTo(-3, 2); c.closePath(); c.fill();
-    c.fillRect(-6, 2, 12, 2.5); c.fillRect(-1.5, 4.5, 3, 6);
+  saboteur: {
+    s: half([
+      "............",
+      "........oooo",
+      "......oodddd",
+      ".....oddpppp",
+      "....odpppppp",
+      "...odppppppp",
+      "...odpoooooo",
+      "...odotttttt",
+      "...odosseess",
+      "...odosweess",
+      "...odoNNNNNN",
+      "....odNNNNNN",
+    ]),
+    n: half([
+      "............",
+      "........oooo",
+      "......oodddd",
+      ".....oddpppp",
+      "....odpppppp",
+      "...odppppppp",
+      "...odppppppp",
+      "...odppppppp",
+      "...odppppppp",
+      "...odppppppp",
+      "...oddpppppp",
+      "....odddpppp",
+    ]),
+    e: [
+      "........................",
+      "..........oooooo........",
+      "........oodddpppoo......",
+      ".......odppppppppPo.....",
+      "......odppppppppppPo....",
+      ".....odpppppppppoooPo...",
+      ".....odppppppppottttPo..",
+      ".....odpppPpppposseeso..",
+      ".....odppPPpppposwesso..",
+      ".....odpppPpppoNNNNNNo..",
+      "......oddpppppoNNNNNo...",
+      ".......ooddddddoooooo...",
+    ],
   },
-  tank(c) { // hull, turret, barrel
-    c.fillRect(-9, 1, 18, 6); c.fillRect(-5, -4, 9, 6); c.fillRect(3, -2.5, 8, 2.5);
+  tank: {
+    s: half([
+      "...........P",
+      ".........oPp",
+      "......oooodp",
+      ".....ommmmod",
+      "....ommmmmmo",
+      "...ommmkkkkk",
+      "...omkkkkkkk",
+      "...omkoooooo",
+      "...omkoNNNNN",
+      "...omkkooooo",
+      "...oKkkkkkkk",
+      "....oKKKKKKK",
+    ]),
+    n: half([
+      "...........P",
+      ".........oPp",
+      "......oooodp",
+      ".....ommmmod",
+      "....ommmmmmo",
+      "...ommmkkkkk",
+      "...omkkkkkkk",
+      "...omkkkkkkk",
+      "...omkkkkkkk",
+      "...omkkkkkkk",
+      "...oKkkkkkkk",
+      "....oKKKKKKK",
+    ]),
+    e: [
+      "...PPp..................",
+      "..oPppPo................",
+      "..oppdppoooooo..........",
+      "...oddoommmmmmoo........",
+      "......ommmmmmmmmo.......",
+      ".....ommmmmmmmkkko......",
+      ".....omkkkkkkkkkkko.....",
+      ".....omkkkkkkooooooo....",
+      ".....omkkkkkkoNNNNNo....",
+      ".....omkkkkkkkoooooo....",
+      ".....oKkkkkkkkkkkko.....",
+      "......oKKKKKKKKKKo......",
+    ],
   },
 };
+
+// Props: [x, y, rows], drawn over the body; `under` ones go first (behind).
+const GEAR = {
+  barbarian: {
+    s: { over: [[0, 11, [".....oo.", ".oooolo.", "ommmmlo.", "omkKmlo.", "oKkmolo.", ".ooo....", "........", ".....lo.", ".....oo."]]],
+      arms: "s" },
+    n: { under: [[17, 9, ["..ooo...", ".ommmo..", ".omkKmmo", ".omKkmmo", "..ollKo.", "...olo..", "...olo..", "...oo..."]]],
+      arms: "s" },
+    e: { over: [[12, 11, [".oo.....", ".olooo..", ".olmmmo.", ".olkKmmo", ".olKkmmo", ".olooo..", ".olo....", ".olo....", "..o....."]]],
+      arms: "s" },
+  },
+  marine: {
+    s: { over: [[1, 4, ["o.o.o", "ogogo", "ogggo", ".ogo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", "..o.."]]] },
+    n: { under: [[18, 4, ["o.o.o", "ogogo", "ogggo", ".ogo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", "..o.."]]] },
+    e: { under: [[16, 4, ["o.o.o", "ogogo", "ogggo", ".ogo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", ".olo.", "..o.."]]] },
+  },
+  medic: {
+    s: { over: [[0, 13, [".oooooo.", "owwwwwwo", "owwrrwwo", "owrrrrwo", "owwrrwwo", "oWWWWWWo", ".oooooo."]]] },
+    n: { under: [[16, 13, [".oooooo.", "owwwwwwo", "owwwwwwo", "owwwwwwo", "oWWWWWWo", ".oooooo."]]] },
+    e: { over: [[4, 14, [".oooooo.", "owwrrwwo", "owrrrrwo", "owwrrwwo", "oWWWWWWo", ".oooooo."]]] },
+  },
+  saboteur: {
+    s: { over: [[0, 10, ["....yo.", "...fo..", "..oGo..", ".oNNNo.", "oNNnNNo", "oNnNNNo", "oNNNNNo", ".oNNNo.", "..ooo.."]]] },
+    n: { under: [[17, 10, ["....yo.", "...fo..", "..oGo..", ".oNNNo.", "oNNNnNo", "oNNNNNo", "oNNNNNo", ".oNNNo.", "..ooo.."]]] },
+    e: { over: [[14, 10, [".yo....", "..fo...", "..oGo..", ".oNNNo.", "oNnNNNo", "onNNNNo", "oNNNNNo", ".oNNNo.", "..ooo.."]]] },
+  },
+  tank: {
+    s: { over: [[0, 12, [".oooooo.", "oKkkkkko", "okppppko", "okpggpko", "okpggpko", "okppppko", ".okddko.", "..okko..", "...oo..."]]], arms: "k" },
+    n: { under: [[16, 12, [".oooooo.", "oKkkkkko", "okKKKKko", "okKKKKko", "okKKKKko", "okKKKKko", ".okKKko.", "..okko..", "...oo..."]]], arms: "k" },
+    e: { over: [[12, 12, ["oooo....", "okkko...", "okppko..", "okggpo..", "okggpo..", "okppko..", "okddo...", "okko....", "ooo....."]]], arms: "k" },
+  },
+};
+
+const DIRS = { n: "n", s: "s", e: "e", w: "e" };
+
+// The 24x24 character grid for a class facing a direction ("w" is "e" mirrored by the caller).
+function spriteGrid(cls, dir) {
+  const d = DIRS[dir];
+  const grid = [...HEAD[cls][d], ...BODY[d]].map((r) => [...r]);
+  const gear = GEAR[cls][d];
+  const arm = gear.arms || "p";
+  const stamp = ([x0, y0, rows], under) => rows.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === ".") return;
+    const at = grid[y0 + y];
+    if (!at || x0 + x > 23) return;
+    if (under && at[x0 + x] !== ".") return;
+    at[x0 + x] = ch;
+  }));
+  (gear.under || []).forEach((p) => stamp(p, true));
+  (gear.over || []).forEach((p) => stamp(p, false));
+  if (arm) grid.forEach((r) => r.forEach((ch, x) => { if (ch === "a") r[x] = arm; }));
+  return grid;
+}
 
 function unitIcon(id) {
   const cv = unitCanvas(id);
@@ -533,32 +902,228 @@ function unitIconUrl(id) {
   return iconUrls.get(id);
 }
 
+function shadeHex(hex, factor) { // towards black
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (c) => Math.max(0, Math.min(255, Math.round(c * factor)));
+  return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+}
+
+function tintHex(hex, factor) { // towards white
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (c) => Math.round(c + (255 - c) * factor);
+  return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+}
+
+function mixHex(a, b, f) {
+  const [x, y] = [a, b].map((hex) => parseInt(hex.slice(1), 16));
+  const ch = (s) => Math.round(((x >> s) & 255) * (1 - f) + ((y >> s) & 255) * f);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+
+// Which way a unit faces: towards its next hex while it moves, else the way it last went (front at first).
+const facing = new Map();
+function faceOf(u) {
+  const from = centreOf(u.hex), to = u.path.length ? centreOf(u.path[0]) : null;
+  if (from && to) {
+    const dx = (to[0] - from[0]) * Math.cos((from[1] * Math.PI) / 180), dy = to[1] - from[1];
+    facing.set(u.id, Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "e" : "w") : dy > 0 ? "n" : "s");
+  }
+  return facing.get(u.id) || "s";
+}
+
+// "unit:<class>:<colour>:<you|bot>:<shield look or empty>:<n|e|s|w>:<hair>:<skin>:<eyes>" (unitId)
 function unitCanvas(id) {
-  const [, cls, color, who, halo] = id.split(":");
-  const you = who === "you", token = you ? 40 : 32, r = token / 2 - 2, size = halo ? token + 12 : token;
+  const [, cls, color, who, halo, dir = "s", hair, skin, eyes] = id.split(":");
+  const you = who === "you";
+  // Device pixels per sprite pixel. Registered at pixelRatio 2, so a bot is 48px and you are 60px.
+  const scale = you ? 5 : 4;
+  const kind = HEAD[cls] ? cls : "barbarian";
+  let grid = spriteGrid(kind, dir);
+  if (dir === "w") grid = grid.map((r) => [...r].reverse());
+  const rim = you ? 1 : 0;
+  const pad = rim + (halo ? 2 : 0);
+  const size = (24 + pad * 2) * scale;
   const cv = document.createElement("canvas");
-  cv.width = cv.height = size * 2;
+  cv.width = cv.height = size;
   const c = cv.getContext("2d");
-  c.scale(2, 2);
-  c.translate(size / 2, size / 2);
+  c.imageSmoothingEnabled = false;
+  const [H, h, j] = hair ? [tintHex(hair, 0.3), hair, shadeHex(hair, 0.6)] : HAIR[kind];
+  const pal = { ...PIX, P: tintHex(color, 0.35), p: color, d: shadeHex(color, 0.62), H, h, j };
+  if (skin) Object.assign(pal, { s: skin, t: shadeHex(skin, 0.84), c: mixHex(skin, "#e05050", 0.3) });
+  if (eyes) pal.e = eyes;
+  const px = (x, y) => c.fillRect((pad + x) * scale, (pad + y) * scale, scale, scale);
   if (halo) {
-    c.beginPath(); c.arc(0, 0, size / 2 - 1.5, 0, 2 * Math.PI);
+    c.beginPath();
+    c.arc(size / 2, size / 2, (12 + rim + 1) * scale, 0, 2 * Math.PI);
     c.fillStyle = `${halo}40`; c.fill();
-    c.lineWidth = 2.5; c.strokeStyle = halo; c.stroke();
+    c.lineWidth = 4; c.strokeStyle = halo; c.stroke();
   }
+  // A soft shadow under the feet.
+  c.fillStyle = "rgba(20, 22, 26, 0.35)";
   c.beginPath();
-  if (you) { // shield
-    c.moveTo(-r, -r * 0.85); c.lineTo(r, -r * 0.85); c.lineTo(r, 0);
-    c.quadraticCurveTo(r * 0.9, r * 0.8, 0, r); c.quadraticCurveTo(-r * 0.9, r * 0.8, -r, 0); c.closePath();
-  } else {
-    c.arc(0, 0, r, 0, 2 * Math.PI);
+  c.ellipse((pad + 12) * scale, (pad + 22.5) * scale, 6.5 * scale, 1.6 * scale, 0, 0, 2 * Math.PI);
+  c.fill();
+  const solid = (x, y) => x >= 0 && y >= 0 && x < 24 && y < 24 && grid[y][x] !== ".";
+  // Gold on the pixels just outside the silhouette, so holes stay open.
+  if (you) {
+    c.fillStyle = "#e0a84f";
+    for (let y = -1; y <= 24; y++) {
+      for (let x = -1; x <= 24; x++) {
+        if (!solid(x, y) && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => solid(x + dx, y + dy))) px(x, y);
+      }
+    }
   }
-  c.fillStyle = color; c.fill();
-  c.lineWidth = you ? 3 : 2; c.strokeStyle = you ? "#e0a84f" : "#14161a"; c.stroke();
-  c.fillStyle = c.strokeStyle = "#ffffff"; c.lineCap = "round";
-  if (you) c.scale(1.15, 1.15);
-  (EMBLEMS[cls] || EMBLEMS.barbarian)(c);
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 24; x++) {
+      if (!solid(x, y)) continue;
+      c.fillStyle = pal[grid[y][x]];
+      px(x, y);
+    }
+  }
   return cv;
+}
+
+// -- your look ---------------------------------------------------------------------------------
+// Your character's colours: tunic (also your land on the map), hair, skin and eyes, each from a few
+// swatches, any colour, or a roll of the dice. Kept in this browser. A colour left unset follows your
+// player colour, your class (hair) or the default palette.
+
+const LOOK_PARTS = {
+  color: ["Tunic", [
+    ["#d94f4f", "Crimson"], ["#e8833a", "Amber"], ["#e8c547", "Saffron"], ["#7cc04f", "Moss"],
+    ["#2f9e7a", "Jade"], ["#3fb8d8", "Sky"], ["#3a6fd8", "Cobalt"], ["#7a5ad8", "Violet"],
+    ["#c95bb8", "Orchid"], ["#8a5a3a", "Umber"], ["#5a6478", "Slate"], ["#e8e2d0", "Bone"],
+  ]],
+  hair: ["Hair", [
+    ["#2a2420", "Black"], ["#523420", "Brown"], ["#8a5a30", "Chestnut"], ["#d05020", "Auburn"],
+    ["#e8b040", "Blond"], ["#efe0b0", "Platinum"], ["#9aa0a8", "Grey"], ["#3a6ad0", "Blue"],
+    ["#b04ab0", "Magenta"], ["#40a060", "Green"],
+  ]],
+  skin: ["Skin", [
+    ["#fde4c4", "Porcelain"], ["#fcd4a4", "Fair"], ["#f0bc88", "Light"], ["#d8a070", "Tan"],
+    ["#b87a50", "Bronze"], ["#8c5a38", "Brown"], ["#6a4028", "Deep"], ["#a8d0a0", "Goblin"],
+  ]],
+  eyes: ["Eyes", [
+    ["#283c78", "Blue"], ["#2a1c20", "Dark"], ["#6a4020", "Hazel"], ["#2f7a4a", "Green"],
+    ["#6a8ac8", "Ice"], ["#8a4ab0", "Violet"], ["#c03030", "Red"], ["#c09020", "Gold"],
+  ]],
+};
+const HEX = /^#[0-9a-f]{6}$/;
+
+function readLook() {
+  try {
+    const v = JSON.parse(store.get("look") || "{}");
+    return Object.fromEntries(Object.keys(LOOK_PARTS).filter((k) => HEX.test(v[k])).map((k) => [k, v[k]]));
+  } catch { return {}; }
+}
+let look = readLook();
+
+// The sprite id for a unit, carrying a look (yours) or none (bots).
+function unitId(cls, color, who, halo = "", dir = "s", lk = {}) {
+  return ["unit", cls, color, who, halo, dir, lk.hair || "", lk.skin || "", lk.eyes || ""].join(":");
+}
+
+function hslHex(h, s, l) {
+  const f = (n) => {
+    const k = (n + h / 30) % 12, a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+    return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0");
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+const rnd = (lo, hi) => lo + Math.random() * (hi - lo);
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+
+// A new colour for one part: any bright hue for the tunic, mostly natural hair with the odd dyed one,
+// and skin and eyes from their swatches.
+function rollPart(k) {
+  if (k === "color") return hslHex(rnd(0, 360), rnd(50, 75), rnd(42, 58));
+  if (k === "hair") return Math.random() < 0.7 ? pick(LOOK_PARTS.hair[1].slice(0, 7))[0] : hslHex(rnd(0, 360), 60, 50);
+  return pick(LOOK_PARTS[k][1])[0];
+}
+
+let lookDraft = {};
+
+// What a part shows when you haven't picked it.
+function lookDefault(k, st) {
+  const me = st.units.find((u) => u.user_id === st.you);
+  return {
+    color: COLORS[(st.you - 1) % COLORS.length], hair: (HAIR[me.class] || HAIR.barbarian)[1], skin: PIX.s, eyes: PIX.e,
+  }[k];
+}
+
+function renderLook() {
+  const st = lastState;
+  const me = st.units.find((u) => u.user_id === st.you);
+  const value = (k) => lookDraft[k] || lookDefault(k, st);
+  $("look-preview").replaceChildren(...["s", "e", "n", "w"].map((dir) => Object.assign(document.createElement("img"), {
+    src: unitIconUrl(unitId(me.class, value("color"), "you", "", dir, lookDraft)),
+    alt: { s: "front", e: "facing right", n: "back", w: "facing left" }[dir],
+  })));
+  for (const fs of $("look-parts").children) {
+    const k = fs.dataset.part, v = value(k);
+    for (const r of fs.querySelectorAll("input[type=radio]")) r.checked = r.value === v;
+    fs.querySelector("input[type=color]").value = v;
+  }
+}
+
+function openLook() {
+  if (!lastState) return;
+  lookDraft = { ...look };
+  renderLook();
+  $("look").showModal();
+}
+
+function wireLook() {
+  $("look-parts").replaceChildren(...Object.entries(LOOK_PARTS).map(([k, [label, swatches]]) => {
+    const fs = document.createElement("fieldset");
+    fs.className = "look-part";
+    fs.dataset.part = k;
+    const legend = Object.assign(document.createElement("legend"), { textContent: label });
+    const row = document.createElement("div");
+    row.className = "swatches";
+    for (const [hex, name] of swatches) {
+      const r = Object.assign(document.createElement("input"), { type: "radio", name: `look-${k}`, value: hex, title: name });
+      r.setAttribute("aria-label", name);
+      r.style.setProperty("--swatch", hex);
+      row.append(r);
+    }
+    const any = Object.assign(document.createElement("input"), { type: "color", title: "Any colour" });
+    any.setAttribute("aria-label", `Any ${label.toLowerCase()} colour`);
+    const dice = Object.assign(document.createElement("button"), { type: "button", className: "dice", textContent: "🎲" });
+    dice.setAttribute("aria-label", `Roll ${label.toLowerCase()}`);
+    dice.title = `Roll ${label.toLowerCase()}`;
+    row.append(any, dice);
+    fs.append(legend, row);
+    fs.addEventListener("input", (e) => { lookDraft[k] = e.target.value; renderLook(); });
+    dice.onclick = () => { lookDraft[k] = rollPart(k); renderLook(); };
+    return fs;
+  }));
+  $("look-open").onclick = openLook;
+  $("look-roll").onclick = () => {
+    for (const k of Object.keys(LOOK_PARTS)) lookDraft[k] = rollPart(k);
+    renderLook();
+  };
+  $("look-reset").onclick = () => { lookDraft = {}; renderLook(); };
+  const d = $("look");
+  d.addEventListener("close", () => {
+    if (d.returnValue === "save") {
+      look = { ...lookDraft };
+      store.set("look", JSON.stringify(look));
+      if (lastState) { draw(lastState); renderPanel(lastState); updatePlayer(lastState); }
+    }
+    d.returnValue = "";
+  });
+  // Light dismiss where <dialog closedby> is missing (Safari): a press and release both outside the box.
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    d.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+    d.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e)) d.close(); });
+  }
 }
 
 // -- health bars -------------------------------------------------------------------------------
@@ -611,7 +1176,7 @@ function showPlayer(userId) {
     popup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "260px", offset: 22, className: "card" });
     popup.on("close", () => { popupUser = null; popup = null; });
   }
-  if (!updatePlayer(lastState)) popup.remove();
+  if (!updatePlayer(lastState) && popup) popup.remove(); // updatePlayer may have closed it already
 }
 
 // Refreshes the open card from the latest state; false when there is nothing to show.
@@ -716,7 +1281,7 @@ function renderPanel(st) {
     li.innerHTML = `<img class="cls" alt=""><span></span><span class="small"></span><span class="who"></span>`;
     li.append(hpBar(u, u.on_map ? null : `respawning in ${u.respawn_in} min`));
     const icon = li.children[0];
-    icon.src = unitIconUrl(`unit:${u.class}:${colorOf(p.id)}:bot`);
+    icon.src = unitIconUrl(unitId(u.class, colorOf(p.id), "bot", "", "s", p.id === st.you ? look : {}));
     icon.alt = u.class;
     icon.title = `${u.class[0].toUpperCase()}${u.class.slice(1)}: ${describe(meta.classes[u.class])}`;
     li.children[1].textContent = p.id === st.you ? `${p.name} (you)` : p.name;
@@ -768,7 +1333,7 @@ function hexMenu(h3, point, force) {
   }
   const owner = st.players.find((p) => p.id === hex.owner);
   if (owner && owner.bot && st.city_prices[h3] != null) {
-    add(`Buy this city from ${owner.name} (${st.city_prices[h3].toFixed(1)} coins)`, () => order("buy_city", { hex: h3 }),
+    add(`Buy this city from ${owner.name} (${st.city_prices[h3].toFixed(1)} coins)`, () => order("buy_city", { hex: h3, max_price: st.city_prices[h3] }),
       you().treasury < st.city_prices[h3] ? "Not enough coins" : you().hexes >= st.hex_cap ? `At your ${st.hex_cap}-hex cap` : null);
   }
   for (const u of here) {
@@ -778,7 +1343,7 @@ function hexMenu(h3, point, force) {
     add(`Besiege ${names.get(hex.owner)}'s city (garrison ${hex.garrison})`, () => order("move", { to: h3 }), shielded);
   }
   if (city) {
-    if (city.repair_cost > 0) add(`Repair (${city.repair_cost.toFixed(1)} coins)`, () => order("repair", { hex: h3 }));
+    if (city.repair_cost > 0) add(`Repair (${city.repair_cost.toFixed(1)} coins)`, () => order("repair", { hex: h3, max_price: city.repair_cost }));
     add("Rename…", () => {
       showTab("cities");
       const row = document.querySelector(`#cities li[data-h3="${h3}"] .rename`);
@@ -918,7 +1483,7 @@ function openHire(bot) {
     b.disabled = me.treasury < price;
     if (b.disabled) b.title = "Not enough coins";
     b.onclick = () => {
-      const payload = { bot, kind, ...when() };
+      const payload = { bot, kind, ...when(), max_price: price }; // the engine refuses it if the price has moved
       if (kind === "merc" && target.value) payload.target = Number(target.value);
       if (hunting && kind === "merc") payload.offer = price;
       order("hire", payload);
@@ -1045,6 +1610,13 @@ function renderBattles(st, names) {
   }));
 }
 
+// A name sent for a city shows until the tick has taken it: the state has it, or the order has a result (a refusal
+// puts the city's own name back), or a later order has one (results keep only the last few).
+function renameSettled(sent, c, st) {
+  if (sent.name === (c.name || "")) return true;
+  return sent.id != null && Object.keys(st.results).some((id) => Number(id) >= sent.id);
+}
+
 function renderCities(st, names) {
   const total = st.cities.reduce((a, c) => a + c.income_per_hour, 0);
   const cost = st.cities.reduce((a, c) => a + c.repair_cost, 0);
@@ -1053,7 +1625,7 @@ function renderCities(st, names) {
   if (cost > 0) {
     const all = document.createElement("button");
     all.textContent = `Repair all (${cost.toFixed(1)})`;
-    all.onclick = () => { for (const c of st.cities) if (c.repair_cost > 0) order("repair", { hex: c.h3 }); };
+    all.onclick = () => { for (const c of st.cities) if (c.repair_cost > 0) order("repair", { hex: c.h3, max_price: c.repair_cost }); };
     summary.append(all);
   }
   if (renaming && st.cities.some((c) => c.h3 === renaming)) return;
@@ -1068,8 +1640,8 @@ function renderCities(st, names) {
   // Unnamed cities are numbered in the order you took them, so the numbers don't shuffle as income changes.
   const number = new Map([...st.cities].sort((a, b) => a.since - b.since || (a.h3 < b.h3 ? -1 : 1)).map((c, i) => [c.h3, i + 1]));
   $("cities").replaceChildren(...st.cities.map((c) => {
-    if (sentNames.get(c.h3) === (c.name || "")) sentNames.delete(c.h3);
-    const name = sentNames.has(c.h3) ? sentNames.get(c.h3) : c.name;
+    if (sentNames.has(c.h3) && renameSettled(sentNames.get(c.h3), c, st)) sentNames.delete(c.h3);
+    const name = sentNames.has(c.h3) ? sentNames.get(c.h3).name : c.name;
     const li = document.createElement("li");
     li.innerHTML = `<div class="row"><span class="city-title"><strong class="city-name"></strong><button class="rename" title="Rename">✎</button></span><span class="small"></span></div>
       <div class="hp"><div></div><span></span></div>
@@ -1087,7 +1659,7 @@ function renderCities(st, names) {
     if (c.repair_cost > 0) {
       fix.hidden = false;
       fix.textContent = `Repair (${c.repair_cost.toFixed(1)})`;
-      fix.onclick = (e) => { e.stopPropagation(); order("repair", { hex: c.h3 }); };
+      fix.onclick = (e) => { e.stopPropagation(); order("repair", { hex: c.h3, max_price: c.repair_cost }); };
     }
     if (c.besieged_by) {
       siege.hidden = false;
@@ -1112,7 +1684,14 @@ function renameCity(title, h3, current) {
     if (done) return;
     done = true;
     const name = input.value.trim().replace(/\s+/g, " ");
-    if (save && name !== current) { sentNames.set(h3, name); order("rename", { hex: h3, name }); }
+    if (save && name !== current) {
+      const sent = { name, id: null }; // the order's id once the server has it
+      sentNames.set(h3, sent);
+      submitOrder("rename", { hex: h3, name }).then((r) => {
+        if (r.ok && r.id != null) sent.id = r.id;
+        else { if (sentNames.get(h3) === sent) sentNames.delete(h3); if (!r.ok) toast(r.reason); } // never sent
+      });
+    }
     renaming = null;
     if (lastState) renderCities(lastState, new Map(lastState.players.map((p) => [p.id, p.name])));
   };
@@ -1124,16 +1703,24 @@ function renameCity(title, h3, current) {
   input.select();
 }
 
-async function order(kind, payload = {}) {
-  if (!sid) return;
+// One path for every order: the panel's buttons and the chat (chat/actions.js, through arenaPage) both submit here,
+// so an order from the chat is the same request as the same order from the UI.
+async function submitOrder(kind, payload = {}) {
+  if (!sid) return { ok: false, reason: "No game is running." };
   try {
-    await api(`/api/solo/${sid}/orders`, { kind, payload });
+    return { ok: true, ...(await api(`/api/solo/${sid}/orders`, { kind, payload })) };
   } catch (e) {
-    toast(e.message);
+    return { ok: false, reason: e.message };
   }
 }
 
+async function order(kind, payload = {}) {
+  const r = await submitOrder(kind, payload);
+  if (!r.ok) toast(r.reason);
+}
+
 async function poll() {
+  let again = true;
   try {
     lastState = await api(`/api/solo/${sid}/state`);
     if (lastState.playable_hexes !== fogCount) {
@@ -1147,10 +1734,13 @@ async function poll() {
     updatePlayer(lastState);
     await save();
   } catch (e) {
-    if (String(e.message).startsWith("404")) { store.del("solo"); store.del(SAVE_KEY); location.reload(); return; }
-    toast(`Game: ${e.message}`);
+    if (String(e.message).startsWith("404")) { store.del("solo"); store.del(SAVE_KEY); location.reload(); again = false; }
+    else toast(`Game: ${e.message}`);
+  } finally {
+    // Whatever failed, the loop (and the save it drives) goes on, unless the page is reloading or the engine is gone
+    // (its toast, once, says to reload).
+    if (again && !engineDown) setTimeout(poll, POLL_MS);
   }
-  setTimeout(poll, POLL_MS);
 }
 
 // -- start -------------------------------------------------------------------------------------
@@ -1212,12 +1802,57 @@ async function begin(id) {
   const geo = await api(`/api/solo/${sid}/hexes`);
   hexes = new Map(geo.features.map((f) => [f.properties.h3, f]));
   $("panel").hidden = false;
+  wireChat();
   await save(true);
   renderAttribution();
   toast(TOUCH.matches
     ? "Tap a hex to move there. Tap one with units or a city, or long-press, for more."
     : "Click a hex to move there. Click one with units or a city, or right-click, for more.");
   poll();
+}
+
+// -- chat (optional) ----------------------------------------------------------------------------
+// Chat commands and advisors on the player's own LLM key (issue #59). Nothing loads, and nothing is sent anywhere,
+// until the player opens the chat: then chat/mount.js boots the vendored agent runtime. The game never needs it.
+// arenaPage is all the chat sees of the page: the player's own view (the same requests the panel makes) and the one
+// order path. Any script on this origin could do as much already; it adds no power, only a name.
+window.arenaPage = Object.freeze({
+  running: () => !!sid,
+  read: (verb, query = "") => api(`/api/solo/${sid}/${verb}${query}`),
+  order: submitOrder,
+  meta: () => meta,
+  region: () => manifest && { id: manifest.region.id, title: manifest.region.title },
+  labelsUrl: () => manifest && manifest.labels_url ? `${BASE}${manifest.labels_url}` : null,
+  hexes: () => hexes,
+  panTo: (h3) => { if (hexes && hexes.has(h3)) panTo(h3); },
+});
+
+let chatLoad = null;
+function openChat() {
+  const box = $("chat");
+  box.hidden = false;
+  $("chat-open").setAttribute("aria-expanded", "true");
+  if (!chatLoad) {
+    $("chat-status").textContent = "Loading the chat…";
+    chatLoad = import("./chat/mount.js").then((m) => m.mount()).catch((e) => {
+      chatLoad = null; // let the player try again
+      $("chat-status").textContent = `The chat couldn't load (${e.message}). The game works without it.`;
+    });
+  }
+}
+
+function closeChat() {
+  $("chat").hidden = true;
+  $("chat-open").setAttribute("aria-expanded", "false");
+  $("chat-open").focus();
+}
+
+function wireChat() {
+  $("chat-open").onclick = () => ($("chat").hidden ? openChat() : closeChat());
+  $("chat-close").onclick = closeChat;
+  // Back from "Connect with OpenRouter/Otari": the runtime finishes the sign-in when it boots, so boot it now.
+  const q = new URLSearchParams(location.search);
+  if (q.has("code") && q.has("state")) openChat();
 }
 
 function renderAttribution() {
@@ -1262,6 +1897,7 @@ function wirePanel() {
   addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
   addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target)) closeMenu(); }, true);
   wireShieldOptions();
+  wireLook();
   wireNemesis();
   $("news").onclick = () => lastState && showReport(Math.max(0, lastState.tick - 360), "The last six hours");
 }
@@ -1320,7 +1956,12 @@ function awayNow() {
   } else if (mode === "shield" && me.on_map && !me.shield && !me.shield_ready_in) {
     autoShielded = true;
     store.set("autoshielded", sid);
-    order("shield", { on: true });
+    submitOrder("shield", { on: true }).then((r) => {
+      if (r.ok) return;
+      autoShielded = false; // refused: there is no shield to drop when you're back
+      store.del("autoshielded");
+      toast(r.reason);
+    });
   }
 }
 
@@ -1332,6 +1973,8 @@ function backNow() {
     const [at, tick] = left.split(":");
     if (at === sid && lastState.tick - Number(tick) >= REPORT_AFTER) showReport(Number(tick));
   }
+  // Before the game has loaded there is nothing to resume or unshield yet: keep the flags for the first input after.
+  if (!sid || !lastState) return;
   if (autoPaused) {
     autoPaused = false;
     store.del("autopaused");
@@ -1341,8 +1984,11 @@ function backNow() {
   if (autoShielded) {
     autoShielded = false;
     store.del("autoshielded");
-    if ((myUnit() || {}).shield) order("shield", { on: false });
-    toast("Shield dropped: it was up while you were away");
+    // Only a shield that is actually up gets dropped and reported: the order may have been refused while you were away.
+    if ((myUnit() || {}).shield) {
+      order("shield", { on: false });
+      toast("Shield dropped: it was up while you were away");
+    }
   }
 }
 
@@ -1466,15 +2112,28 @@ async function main() {
   wirePanel();
   const blob = store.get(SAVE_KEY);
   if (blob) {
+    let r = null;
     try {
-      const r = await restore(blob);
-      if (r.region !== manifest.region.id) await showRegion(r.region);
-      await begin("local");
-      return;
+      r = await restore(blob);
     } catch (e) {
-      store.del(SAVE_KEY);
-      store.del("solo");
-      toast(e.message.startsWith("409") ? "Your saved game is from an older version of the rules: start a new one" : `Couldn't load the saved game: ${e.message}`);
+      // Only a save the rules refuse for good is dropped: another build or a missing map (409), or unreadable (422).
+      // Anything else (the engine failing, say) may pass, so the save stays for the next load.
+      const refused = /^(409|422) /.test(e.message);
+      if (refused) { store.del(SAVE_KEY); store.del("solo"); }
+      toast(e.message.startsWith("409") ? "Your saved game is from an older version of the rules: start a new one"
+        : refused ? `Couldn't load the saved game: ${e.message}`
+        : `Couldn't load the saved game (${e.message}): it is kept, reload to try again`);
+      if (!refused) return;
+    }
+    if (r) {
+      // The game is restored: a failure from here on (a region or the hexes not loading) never costs the save.
+      try {
+        if (r.region !== manifest.region.id) await showRegion(r.region);
+        await begin("local");
+      } catch (e) {
+        toast(`Couldn't open the saved game (${e.message}): it is kept, reload to try again`);
+      }
+      return;
     }
   }
   startDialog();

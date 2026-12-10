@@ -13,12 +13,13 @@ import re
 import statistics
 import sys
 import time
+from pathlib import Path
 
 MAPS = os.environ.get("ATLAS_MAPS", "var/maps")  # the same ATLAS_MAPS the plan bakes into
 
 
 def main(plan: str) -> None:
-    jobs = re.findall(r"--out /data/out/atlas/(\S+)", open(plan).read())
+    jobs = re.findall(r"--out /data/out/atlas/(\S+)", Path(plan).read_text())
     done = []
     for job in jobs:
         tiles = os.path.join(MAPS, job, "fantasy.pmtiles")

@@ -99,10 +99,10 @@ def test_regions_are_listed_and_a_game_keeps_its_region():
     listed = a.call("GET", "/api/regions")
     assert listed["default"] == "cook-strait"
     assert [r["id"] for r in listed["regions"]] == [r.id for r in REGIONS]
-    assert a.call("GET", "/api/manifest?region=iceland")["chunk_zoom"] == 7
+    assert a.call("GET", "/api/manifest?region=iceland")["chunk_zoom"] == 8
     r = a.call("POST", "/api/solo", {"tick_every": 0.25, "seed": SEED, "region": "iceland"}, now=0.0)
     assert r["region"] == "iceland"
-    assert a.call("GET", "/api/manifest")["chunk_zoom"] == 7  # the session's own map
+    assert a.call("GET", "/api/manifest")["chunk_zoom"] == 8  # the session's own map
     zones = [f["properties"]["zone"] for f in a.call("GET", "/api/solo/local/hexes")["features"]]
     assert zones.count("spawn") == 2 and zones.count("land") > 400
     a.call("GET", "/api/solo/local/state", now=5.0)
@@ -168,3 +168,36 @@ def test_a_shield_restore_that_is_refused_still_loads_the_game(arena):
     b = Arena(REGIONS)
     assert b.restore(arena.save(), now=200.0, away="shield")["id"] == "local"
     assert b.session is not None
+
+
+def test_an_order_joins_the_tick_due_now_not_a_past_one(arena):
+    # 1 s after the start six ticks are due: they run before the order is queued, so it lands on tick 7.
+    arena.call("POST", "/api/solo/local/orders", {"kind": "class", "payload": {"class": "marine"}}, now=101.0)
+    assert arena.session.world.tick == 6
+    assert [o.kind for o in arena.session._pending] == ["class"]
+
+
+@pytest.mark.parametrize("request_text", ["", "{not json", "[1, 2]", '"call"'])
+def test_handle_answers_a_malformed_request(arena, request_text):
+    assert json.loads(arena.handle(request_text))["status"] == 400
+
+
+def test_odds_are_a_read_that_changes_nothing():
+    """The chat's advisor reads `odds` as often as it likes; a game that asks plays exactly like one that doesn't."""
+    asks, quiet = Arena(REGIONS), Arena(REGIONS)
+    for a in (asks, quiet):
+        a.call("POST", "/api/solo", {"name": "t", "unit_class": "tank", "tick_every": 0.25, "seed": SEED}, now=100.0)
+    seen = 0
+    for step in range(1, 41):
+        now = 100.0 + step
+        o = asks.call("GET", "/api/solo/local/odds", now=now)
+        st = asks.call("GET", "/api/solo/local/state", now=now)
+        assert st == quiet.call("GET", "/api/solo/local/state", now=now)  # polled alike: catch-up is lazy
+        me = next(u for u in st["units"] if u["user_id"] == st["you"])
+        assert o["on_map"] is me["on_map"]
+        on_map = {u["user_id"] for u in st["units"] if u["on_map"]}
+        assert {x["user"] for x in o["odds"]} == (on_map - {st["you"]} if me["on_map"] else set())
+        for x in o["odds"]:
+            assert 0 <= x["win"] <= 1 and 0 <= x["lost"] <= 1
+        seen += len(o["odds"])
+    assert seen, "no units on the map to give odds against"

@@ -13,6 +13,7 @@ every land hex is tier 1, flat, for now.
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import h3
@@ -22,7 +23,7 @@ from psycopg.types.json import Jsonb
 
 from atlas_realms.bakeplan import SEA_TEST_RES  # the bake plan's land test
 from atlas_realms.db import connect, migrate
-from atlas_realms.rules.chunks import Tile, cell_chunks
+from atlas_realms.rules.chunks import Tile, at_zoom, cell_chunks
 from atlas_realms.rules.tunables import DEFAULT, Tunables
 
 
@@ -73,9 +74,12 @@ def sea_chunks(ready: set[Tile], outline: Path, z: int) -> set[Tile]:
 
 
 def _clip_ring(ring: list, box: tuple[float, float, float, float]) -> list:
-    """Sutherland-Hodgman: a lon/lat ring clipped to an axis-aligned box (west, south, east, north), closed."""
+    """Sutherland-Hodgman: a lon/lat ring clipped to an axis-aligned box (west, south, east, north), closed. Empty
+    when fewer than three distinct vertices are left (a ring that only touches the box)."""
     w, s, e, n = box
     pts = [tuple(p[:2]) for p in ring]
+    if len(pts) > 1 and pts[0] == pts[-1]:  # GeoJSON rings repeat their first position at the end
+        pts = pts[:-1]
     for inside, cut in (
         (lambda p: p[0] >= w, lambda a, b: (w, a[1] + (b[1] - a[1]) * (w - a[0]) / (b[0] - a[0]))),
         (lambda p: p[0] <= e, lambda a, b: (e, a[1] + (b[1] - a[1]) * (e - a[0]) / (b[0] - a[0]))),
@@ -94,7 +98,18 @@ def _clip_ring(ring: list, box: tuple[float, float, float, float]) -> list:
             elif inside(prev):
                 out.append(cut(prev, cur))
         pts = out
-    return pts + pts[:1] if pts else []
+    pts = [p for i, p in enumerate(pts) if p != pts[i - 1]]  # no zero-length edges, the closing one included
+    if len(set(pts)) < 3:
+        return []
+    return pts + pts[:1]
+
+
+def ready_chunks(manifest: dict, outline: Path, t: Tunables = DEFAULT) -> set[Tile]:
+    """The chunks a world is built on: the baked ones at the game's chunk zoom (Iceland's z7 chunks are mapped onto
+    it), plus the open sea inside the painted block (`sea_chunks`), which needs no painting, so a strait between baked
+    coasts is open water to play on rather than fog."""
+    baked = at_zoom(manifest["ready_chunks"], t.chunk_zoom)
+    return baked | sea_chunks(baked, outline, t.chunk_zoom)
 
 
 def plan_hexes(
@@ -147,8 +162,10 @@ def h3_home(cell: str, z: int) -> Tile:
     return home_chunk(cell, z)
 
 
-def seed(conn: psycopg.Connection, manifest: dict, land: set[str], spawns: list[tuple[float, float]]) -> int:
-    ready = {tuple(c) for c in manifest["ready_chunks"]}
+def seed(conn: psycopg.Connection, manifest: dict, outline: Path, spawns: list[tuple[float, float]]) -> int:
+    """Seed (or re-seed) the hexes, chunks and styles of one world, as the solo arena builds it (`ready_chunks`)."""
+    ready = ready_chunks(manifest, outline)
+    land = land_cells(outline, DEFAULT.h3_resolution)
     styles = [s["name"] for s in manifest["styles"]]
     rows = plan_hexes(ready, land, spawns)
     with conn.transaction():
@@ -177,17 +194,39 @@ def seed(conn: psycopg.Connection, manifest: dict, land: set[str], spawns: list[
     return len(rows)
 
 
-def main() -> None:
+def spawn_point(text: str) -> tuple[float, float]:
+    """`lat,lng` -> (lat, lng), for --spawn."""
+    try:
+        lat, lng = (float(v) for v in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not lat,lng") from None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a point on Earth")
+    return lat, lng
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("manifest", type=Path)
     p.add_argument("outline", type=Path)
-    p.add_argument("--spawn", action="append", default=[], help="lat,lng of a spawn zone (repeatable)")
-    a = p.parse_args()
-    spawns = [tuple(float(v) for v in s.split(",")) for s in a.spawn]
+    p.add_argument(
+        "--spawn", action="append", default=[], type=spawn_point, help="lat,lng of a spawn zone (repeatable)"
+    )
+    args = list(sys.argv[1:] if argv is None else argv)
+    # argparse reads `--spawn -41.3,174.8` (south of the equator) as an option: join it into `--spawn=-41.3,174.8`.
+    for i in range(len(args) - 2, -1, -1):
+        if args[i] == "--spawn" and args[i + 1].startswith("-"):
+            args[i : i + 2] = [f"--spawn={args[i + 1]}"]
+    return p.parse_args(args)
+
+
+def main() -> None:
+    a = parse_args()
+    spawns = a.spawn
     manifest = json.loads(a.manifest.read_text())
     with connect() as conn:
         migrate(conn)
-        n = seed(conn, manifest, land_cells(a.outline, DEFAULT.h3_resolution), spawns)
+        n = seed(conn, manifest, a.outline, spawns)
         counts = dict(
             conn.execute(
                 "SELECT zone::text || CASE WHEN playable THEN '' ELSE ' (fog)' END, count(*) FROM hexes GROUP BY 1 ORDER BY 1"

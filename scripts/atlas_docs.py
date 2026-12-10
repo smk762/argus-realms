@@ -4,11 +4,11 @@
     python scripts/atlas_docs.py check                                              # offline: what CI runs
 
 **Import** reads each doc in :data:`DOCS` from an argus-atlas checkout *at a commit* (``git show``, so the working
-tree doesn't matter), runs the opsec gate (private addresses, home paths, emails, host names, and ``OPSEC_DENYLIST``),
-copies the images they use, and writes ``docs/atlas/sync.json``: the atlas commit and version, and the SHA256 of every
-file. The version is what hatch-vcs gives a build of that commit (setuptools-scm in a clean worktree), the same
-string a bake records in ``job.json``. ``docs/your-first-bake.md`` (once ``docs/first-bake.md``) is never imported: it
-is a GPU-host runbook, not demo documentation.
+tree doesn't matter), runs the opsec gate (private addresses, home paths, emails, and the private names in
+``OPSEC_DENYLIST``), copies the images they use, and writes ``docs/atlas/sync.json``: the atlas commit and version, and
+the SHA256 of every file. The version is what hatch-vcs gives a build of that commit (setuptools-scm in a clean
+worktree), the same string a bake records in ``job.json``. ``docs/your-first-bake.md`` (once ``docs/first-bake.md``)
+is never imported: it is a GPU-host runbook, not demo documentation.
 
 **Render** turns the imported markdown into one page at build time, so no markdown parser ships to the browser:
 every heading gets an id (``<doc>-<slug>``) for deep links, links between imported docs become in-page anchors, other
@@ -23,18 +23,22 @@ workflow (``atlas-drift.yml``) flags when ``dev`` moves on.
 from __future__ import annotations
 
 import argparse
-import hashlib
+import contextlib
 import html
+import io
 import json
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+
+from argus_cortex.hashing import sha256_hex
 
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "docs" / "atlas"
@@ -63,30 +67,56 @@ DOCS = (
 NEVER_IMPORT = {"docs/your-first-bake.md", "docs/first-bake.md"}
 
 # The opsec gate Studio and Lightbox run on what they import, and argus-atlas's own tests/test_rules.py runs on its
-# docs: private and CGNAT IPv4, home and mount paths, emails, the suite's GPU hosts, plus OPSEC_DENYLIST (comma- or
-# newline-separated private names; CI fills it from a secret, so the list stays out of git).
+# docs: private and CGNAT IPv4, home and mount paths, emails, plus the private names (the suite's GPU hosts and the
+# like) in OPSEC_DENYLIST. The names are never committed, not even here: CI fills OPSEC_DENYLIST from the Actions secret
+# of the same name, and a local run reads it from the environment or the untracked .opsec-denylist file (gitignored).
+# Comma- or newline-separated, matched case-insensitively as whole words. With neither set, the name check is skipped
+# (said once, on stderr) and the other checks still run.
 OPSEC = {
     "private IPv4": re.compile(
         r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b"
     ),
     "home or mount path": re.compile(r"(?:/home/|/Users/|/root/|/mnt/|/media/|[A-Z]:\\Users\\)[\w.-]+"),
     "email": re.compile(r"\b[\w.%+-]+@(?!example\.(?:com|org)\b)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b"),
-    "machine name": re.compile(r"\b(?:morpheus|jarrah|dragon)\b", re.IGNORECASE),
 }
+DENYLIST_FILE = ROOT / ".opsec-denylist"
+_denylist_notice_given = False
 
 
 class DocsError(Exception):
     """The docs can't be imported, don't match their record, or disagree with the bakes."""
 
 
-def sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def denylist_terms() -> list[str]:
+    """The private names: ``OPSEC_DENYLIST`` plus the untracked :data:`DENYLIST_FILE`, comma- or newline-separated."""
+    raw = os.environ.get("OPSEC_DENYLIST", "")
+    if DENYLIST_FILE.is_file():
+        raw += "\n" + DENYLIST_FILE.read_text()
+    return [t.strip() for t in re.split(r"[,\n]", raw) if t.strip()]
+
+
+def denylist_pattern(terms: list[str]) -> re.Pattern[str] | None:
+    """Every term as a whole word (not inside a longer one), case-insensitively; None when there are none."""
+    if not terms:
+        return None
+    alternatives = "|".join(re.escape(t) for t in sorted(set(terms), key=len, reverse=True))
+    return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
 
 
 def opsec_findings(text: str) -> list[str]:
+    global _denylist_notice_given
     found = [f"{label}: {m.group(0)!r}" for label, rx in OPSEC.items() for m in rx.finditer(text)]
-    terms = [t.strip() for t in re.split(r"[,\n]", os.environ.get("OPSEC_DENYLIST", "")) if t.strip()]
-    found += ["an OPSEC_DENYLIST term" for t in terms if t.lower() in text.lower()]  # never echo a secret term
+    denied = denylist_pattern(denylist_terms())
+    if denied:
+        hits = {m.group(0).lower() for m in denied.finditer(text)}
+        found += ["an OPSEC_DENYLIST term"] * len(hits)  # one per term found, never echoing it
+    elif not _denylist_notice_given:
+        _denylist_notice_given = True
+        print(
+            "opsec gate: OPSEC_DENYLIST is not configured (env, Actions secret or .opsec-denylist); "
+            "machine names are not checked",
+            file=sys.stderr,
+        )
     return found
 
 
@@ -120,17 +150,31 @@ def repo_path(href: str, doc_path: str) -> str | None:
     url = href.split("#", 1)[0].split("?", 1)[0]
     m = re.match(rf"^(?:https://raw\.githubusercontent\.com/{REPO}/[^/]+/|{GITHUB}/(?:blob|tree|raw)/[^/]+/)(.+)$", url)
     if m:
-        return m.group(1)
-    if not url or SCHEME.match(url) or url.startswith("/"):
+        path = posixpath.normpath(m.group(1))  # a URL's path climbs out of the repo with `..` just as a relative one
+    elif not url or SCHEME.match(url) or url.startswith("/"):
         return None
-    path = posixpath.normpath(posixpath.join(posixpath.dirname(doc_path), url))
-    return None if path == ".." or path.startswith("../") else path
+    else:
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(doc_path), url))
+    return None if path == ".." or path.startswith(("../", "/")) else path
 
 
 def local_image(src: str, doc_path: str) -> str | None:
     """The ``docs/img/<name>`` an image shows, or ``None`` for an image on another origin (not served here)."""
     path = repo_path(src, doc_path)
     return path if path and re.fullmatch(r"docs/img/[\w.-]+", path) else None
+
+
+def image_text(data: bytes) -> str:
+    """What an image says besides its pixels, for the opsec gate: its raw bytes as Latin-1 (EXIF and PNG text chunks
+    are stored as plain text) plus the metadata Pillow decodes (compressed PNG text, EXIF strings)."""
+    from PIL import Image
+
+    parts = [data.decode("latin-1")]
+    # Not an image Pillow can read (UnidentifiedImageError is an OSError) or bad metadata: the raw bytes still count.
+    with contextlib.suppress(OSError, ValueError, SyntaxError), Image.open(io.BytesIO(data)) as im:
+        parts += [str(v) for v in im.info.values() if isinstance(v, str | bytes)]
+        parts += [str(v) for v in im.getexif().values()]
+    return "\n".join(parts)
 
 
 def import_docs(repo: Path, ref: str) -> dict:
@@ -151,25 +195,42 @@ def import_docs(repo: Path, ref: str) -> dict:
         for src in IMAGE_REF.findall(data.decode("utf-8")):
             path = local_image(src, doc.path)
             if path and path not in images:
-                images[path] = bytes(_git(repo, "show", f"{commit}:{path}", binary=True))
+                img = bytes(_git(repo, "show", f"{commit}:{path}", binary=True))
+                if found := opsec_findings(image_text(img)):
+                    raise DocsError(f"{path} at {commit[:7]} fails the opsec gate (its metadata): {found}")
+                images[path] = img
     version = atlas_version(repo, commit)
-    for old in VENDOR.rglob("*") if VENDOR.exists() else []:
-        if old.is_file():
-            old.unlink()
-    (VENDOR / "img").mkdir(parents=True, exist_ok=True)
-    for doc, data in texts.items():
-        (VENDOR / f"{doc.id}.md").write_bytes(data)
-        files[doc.path] = {"as": f"{doc.id}.md", "sha256": sha256(data)}
-    for path, data in images.items():
-        name = PurePosixPath(path).name
-        (VENDOR / "img" / name).write_bytes(data)
-        files[path] = {"as": f"img/{name}", "sha256": sha256(data)}
-    record = {
-        "atlas": {"repo": REPO, "commit": commit, "version": version, "ref": ref},
-        "imported_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "files": files,
-    }
-    RECORD.write_text(json.dumps(record, indent=1) + "\n")
+    # Written into a sibling and swapped in whole, record included: a failure part-way leaves the old import as it was.
+    new = VENDOR.with_name(f".{VENDOR.name}.new")
+    shutil.rmtree(new, ignore_errors=True)
+    try:
+        (new / "img").mkdir(parents=True)
+        for doc, data in texts.items():
+            (new / f"{doc.id}.md").write_bytes(data)
+            files[doc.path] = {"as": f"{doc.id}.md", "sha256": sha256_hex(data)}
+        for path, data in images.items():
+            name = PurePosixPath(path).name
+            (new / "img" / name).write_bytes(data)
+            files[path] = {"as": f"img/{name}", "sha256": sha256_hex(data)}
+        record = {
+            "atlas": {"repo": REPO, "commit": commit, "version": version, "ref": ref},
+            "imported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "files": files,
+        }
+        (new / RECORD.relative_to(VENDOR)).write_text(json.dumps(record, indent=1) + "\n")
+        old = VENDOR.with_name(f".{VENDOR.name}.old")
+        shutil.rmtree(old, ignore_errors=True)
+        if VENDOR.exists():
+            VENDOR.rename(old)
+        try:
+            new.rename(VENDOR)
+        except BaseException:
+            if old.exists():
+                old.rename(VENDOR)  # put the previous import back before giving up
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
     return record
 
 
@@ -185,18 +246,33 @@ def load_record(vendor: Path = VENDOR) -> dict:
     commit = record["atlas"]["commit"]
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise DocsError(f"sync.json: {commit!r} is not a full commit sha")
+    as_doc = {d.path: f"{d.id}.md" for d in DOCS}
     for upstream, entry in record["files"].items():
         if upstream in NEVER_IMPORT:
             raise DocsError(f"sync.json imports {upstream}, which is never imported")
+        # Only the allowlisted docs and the images they may show, each under the name import gives it.
+        if upstream in as_doc:
+            expected = as_doc[upstream]
+        elif re.fullmatch(r"docs/img/[\w.-]+", upstream):
+            expected = f"img/{PurePosixPath(upstream).name}"
+        else:
+            raise DocsError(f"sync.json imports {upstream}, which is not in DOCS")
+        if entry["as"] != expected:
+            raise DocsError(f"sync.json vendors {upstream} as {entry['as']!r}, not {expected!r}")
         path = vendor / entry["as"]
-        if not path.is_file() or sha256(path.read_bytes()) != entry["sha256"]:
+        if not path.is_file() or sha256_hex(path.read_bytes()) != entry["sha256"]:
             raise DocsError(f"docs/atlas/{entry['as']} differs from its record: re-import instead of editing it")
-        if path.suffix == ".md" and (found := opsec_findings(path.read_text())):
+        text = path.read_text() if path.suffix == ".md" else image_text(path.read_bytes())
+        if found := opsec_findings(text):
             raise DocsError(f"docs/atlas/{entry['as']} fails the opsec gate: {found}")
     missing = [d.path for d in DOCS if d.path not in record["files"]]
     if missing:
         raise DocsError(f"sync.json lacks {', '.join(missing)}: re-import")
-    extra = sorted(p.name for p in vendor.glob("*.md") if p.name not in {e["as"] for e in record["files"].values()})
+    # Every file, images under img/ included: one the record doesn't name has no hash and never met the opsec gate.
+    named = {e["as"] for e in record["files"].values()} | {RECORD.name}
+    extra = sorted(
+        rel for f in vendor.rglob("*") if f.is_file() and (rel := f.relative_to(vendor).as_posix()) not in named
+    )
     if extra:
         raise DocsError(f"docs/atlas holds files its record doesn't name: {', '.join(extra)}")
     return record
@@ -236,6 +312,7 @@ NEW_TAB = '<span class="sr-only"> (opens in new tab)</span>'
 
 
 def _family(host: str) -> bool:
+    host = host.lower().removesuffix(".")  # DNS names are case-insensitive and may end in the root's dot
     return host == "dragonhound.dev" or host.endswith(".dragonhound.dev")
 
 
@@ -263,44 +340,67 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
     toc = []
     parts = []
 
+    # Headings first, over every doc, so each id is unique on the page: the docs' own ids are reserved, a heading
+    # that would land on one (doc `a`, "B C" vs doc `a-b`, "C") gets a suffix, and links resolve to what was assigned.
+    taken = {d.id for d in DOCS}
+    assigned: dict[tuple[str, str], str] = {}  # (doc id, GitHub's in-doc anchor) -> the id on this page
+    parsed: list[tuple[Doc, list, list[tuple[str, str]], bool]] = []
+    for doc in DOCS:
+        text = (vendor / record["files"][doc.path]["as"]).read_text()
+        tokens = md.parse(BADGES.sub("", LEAD_HTML.sub("", text)))
+        heads: list[tuple[str, str]] = []
+        seen: dict[str, int] = {}
+        first = True
+        titled = False  # the doc's first heading is an H1, which then carries the section's id
+        for i, tok in enumerate(tokens):
+            if tok.type != "heading_open":
+                continue
+            title = tokens[i + 1].content
+            level = int(tok.tag[1])
+            if level == 1 and first:
+                anchor = doc.id  # the doc's own title names its section
+                titled = True
+                # GitHub still gives the title its slug, and counts it towards the -1, -2 of later namesakes.
+                base = slug(title)
+                seen[base] = seen.get(base, 0) + 1
+                assigned.setdefault((doc.id, base), anchor)
+            else:
+                base = slug(title)
+                n = seen.get(base, 0)
+                seen[base] = n + 1
+                local = base if n == 0 else f"{base}-{n}"
+                anchor, k = f"{doc.id}-{local}", 0
+                while anchor in taken:
+                    k += 1
+                    anchor = f"{doc.id}-{local}-x{k}"
+                assigned.setdefault((doc.id, local), anchor)
+                taken.add(anchor)
+                if level == 2:
+                    heads.append((anchor, re.sub(r"`", "", title)))
+            first = False
+            tok.attrSet("id", anchor)
+            anchors.add(anchor)
+            tok.tag = tokens[i + 2].tag = f"h{min(level + 1, 6)}"  # the page's h1 is its own title
+        parsed.append((doc, tokens, heads, titled))
+
+    def to(doc: Doc, frag: str) -> str:
+        return "#" + (assigned.get((doc.id, slug(frag)), f"{doc.id}-{slug(frag)}") if frag else doc.id)
+
     def resolve(href: str, doc: Doc) -> tuple[str, bool]:
         """(new href, opens off-site)."""
         url, _, frag = href.partition("#")
         if not url:
-            return f"#{doc.id}-{slug(frag)}" if frag else f"#{doc.id}", False
+            return to(doc, frag), False
         path = repo_path(href, doc.path)
         if path in by_path:  # another imported doc: an anchor on this page
-            target = by_path[path]
-            return (f"#{target.id}-{slug(frag)}" if frag else f"#{target.id}"), False
+            return to(by_path[path], frag), False
         if path:  # anything else in argus-atlas, pinned to the imported commit (GitHub redirects blob to tree)
             return f"{GITHUB}/blob/{commit}/{path}" + (f"#{frag}" if frag else ""), True
-        host = re.match(r"^https?://([^/:]+)", url)
+        host = re.match(r"^(?:https?:)?//([^/:?#]+)", url)  # protocol-relative `//host` leaves the site too
         return href, bool(host) and not _family(host.group(1))
 
-    for doc in DOCS:
-        text = (vendor / record["files"][doc.path]["as"]).read_text()
-        text = BADGES.sub("", LEAD_HTML.sub("", text))
-        tokens = md.parse(text)
-        heads: list[tuple[str, str]] = []
-        seen: dict[str, int] = {}
-        first = True
-        for i, tok in enumerate(tokens):
-            if tok.type == "heading_open":
-                title = tokens[i + 1].content
-                level = int(tok.tag[1])
-                if level == 1 and first:
-                    anchor = doc.id  # the doc's own title names its section
-                else:
-                    base = f"{doc.id}-{slug(title)}"
-                    n = seen.get(base, 0)
-                    seen[base] = n + 1
-                    anchor = base if n == 0 else f"{base}-{n}"
-                    if level == 2:
-                        heads.append((anchor, re.sub(r"`", "", title)))
-                first = False
-                tok.attrSet("id", anchor)
-                anchors.add(anchor)
-                tok.tag = tokens[i + 2].tag = f"h{min(level + 1, 6)}"  # the page's h1 is its own title
+    for doc, tokens, heads, titled in parsed:
+        for tok in tokens:
             if tok.type != "inline" or not tok.children:
                 continue
             kids: list = []
@@ -327,7 +427,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
                 kids.append(child)
             tok.children = kids
         body = md.renderer.render(tokens, md.options, {})
-        heading = "" if text.lstrip().startswith("# ") else f'<h2 id="{doc.id}">{html.escape(doc.title)}</h2>\n'
+        heading = "" if titled else f'<h2 id="{doc.id}">{html.escape(doc.title)}</h2>\n'
         anchors.add(doc.id)
         parts.append(f'<section class="doc" aria-labelledby="{doc.id}">\n{heading}{body}</section>')
         toc.append((doc.id, doc.title, heads))
@@ -340,7 +440,10 @@ def pypi_url(version: str) -> str:
 
 
 def external(href: str, text: str) -> str:
-    return f'<a href="{html.escape(href)}" target="_blank" rel="noopener noreferrer">{text}{NEW_TAB}</a>'
+    """An off-site link opening in a new tab. Both parts are escaped, and only https is allowed."""
+    if not href.startswith("https://"):
+        raise ValueError(f"not an https link: {href!r}")
+    return f'<a href="{html.escape(href)}" target="_blank" rel="noopener noreferrer">{html.escape(text)}{NEW_TAB}</a>'
 
 
 def page(record: dict, rendered: Rendered, strip: str) -> str:

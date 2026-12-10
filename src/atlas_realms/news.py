@@ -266,6 +266,7 @@ def _edit(stories: list[dict], pick, desk: dict = STRAIT) -> list[dict]:
     """The front page: every story of yours, the biggest of each other kind, and a round-up of the rest."""
     stories = sorted(stories, key=lambda s: -s["drama"])
     lead: list[dict] = [s for s in stories if s["mine"]]
+    runners_up: list[dict] = []  # a kind's second story, which runs only after every other kind's biggest
     rest: dict[str, list[dict]] = defaultdict(list)
     for s in stories:
         if not s["mine"]:
@@ -274,22 +275,30 @@ def _edit(stories: list[dict], pick, desk: dict = STRAIT) -> list[dict]:
         lead.append(group[0])
         others = group[1:]
         if len(others) == 1:
-            lead.append(others[0])
+            runners_up.append(others[0])
         elif others:
             counted = Counter(o["brief"] for o in others if o["brief"])  # keeps first-seen order
             briefs = [b if n == 1 else f"{b} (×{n})" for b, n in counted.items()]
+            if not briefs:  # nothing to round up (stories without a one-line brief)
+                continue
             more = len(briefs) - ROUNDUP_ITEMS
             text = "; ".join(briefs[:ROUNDUP_ITEMS]) + (f"; and {more} more" if more > 0 else "") + "."
             lead.append(
                 {
+                    "roundup": True,
                     "drama": 0,
+                    "mine": False,
                     "family": family,
                     "head": pick(ROUNDUPS[family]).format(where=desk["where"]),
                     "text": text[0].upper() + text[1:],
                 }
             )
-    top = sorted((s for s in lead if s["drama"]), key=lambda s: -s["drama"])[:MAX_STORIES]
-    roundups = sorted((s for s in lead if not s["drama"]), key=lambda s: ROUNDUP_ORDER.index(s["family"]))[
+    # Yours always run; the other kinds' leads fill what is left of MAX_STORIES, then their runners-up.
+    yours = [s for s in lead if s["mine"] and not s.get("roundup")]
+    theirs = [s for s in lead if not s["mine"] and not s.get("roundup")]
+    theirs += sorted(runners_up, key=lambda s: -s["drama"])
+    top = sorted(yours + theirs[: max(0, MAX_STORIES - len(yours))], key=lambda s: -s["drama"])
+    roundups = sorted((s for s in lead if s.get("roundup")), key=lambda s: ROUNDUP_ORDER.index(s["family"]))[
         :MAX_ROUNDUPS
     ]
     return [{"headline": s["head"], "text": s["text"]} for s in top + roundups]

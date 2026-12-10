@@ -12,11 +12,15 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    env:
+      # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
+      # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
+      OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0  # hatch-vcs derives the version from git
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
       - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
@@ -31,14 +35,15 @@ jobs:
   static:
     runs-on: ubuntu-latest
     env:
-      # Private names the opsec gate refuses in the imported docs, kept out of git. Empty is fine.
+      # Private names the opsec gate refuses in the imported docs, kept out of git. Empty (e.g. a PR from a fork,
+      # which gets no secrets) skips only the name check.
       OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - run: pip install "pillow>=10.0" "markdown-it-py>=3.0,<5"
+      - run: pip install "pillow>=10.0" "markdown-it-py>=3.0,<5" "argus-cortex>=0.14,<0.15"
       - run: python scripts/build_static.py --check
 
   # The vendored Dragonhound shared layer (site/vendor/dh/): fails if a copy was edited here, or no longer matches
@@ -46,8 +51,8 @@ jobs:
   dh-shared:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: node site/vendor/dh/sync-shared.mjs --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
@@ -57,18 +62,18 @@ jobs:
   arena:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: arena/package-lock.json
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: arena/.cache
           key: pyodide-wheels-${{ hashFiles('arena/package-lock.json') }}
@@ -79,13 +84,67 @@ jobs:
   # Schema and tick tests against Postgres 16 + PostGIS + h3-pg, built from db/Dockerfile.
   db:
     runs-on: ubuntu-latest
+    env:
+      # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
+      # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
+      OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
       - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
       - run: make db-up
       - run: make test-db
+
+  suite-rules:
+    # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
+    # existing ones are in .suite-rules-baseline.json, which may only shrink.
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@v1
+
+  # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the
+  # images built here and pinned by image id, CloudNativePG pinned by version and manifest sha256. The smoke test
+  # (scripts/k8s.py smoke): API healthy, both regions ticking, a scripted order applied, a worker killed mid-game
+  # resuming from the database, and Postgres refusing a pod without the db-client label.
+  k8s:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CALICO_VERSION: v3.33.0
+      CALICO_SHA256: 2de8f47595fb9c41b3f47d7b767a1f8e72ecf84057af834738ff12689a234da5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.5"
+      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+        with:
+          version: v0.33.0
+          kubectl_version: v1.36.6
+          cluster_name: realms
+          config: deploy/k8s/kind.yaml
+          wait: 0s  # no CNI yet: the node is NotReady until Calico is up
+      - name: Calico
+        run: |
+          curl -fsSLo calico.yaml "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml"
+          echo "${CALICO_SHA256}  calico.yaml" | sha256sum -c -
+          kubectl apply -f calico.yaml
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
+          kubectl wait node --all --for=condition=Ready --timeout=300s
+      - run: make k8s-images
+      - run: kind load docker-image --name realms $(cat var/k8s/images.txt)
+      - run: make k8s-deploy
+      - run: make k8s-smoke
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all,clusters.postgresql.cnpg.io,databases.postgresql.cnpg.io,networkpolicies -A -o wide || true
+          kubectl -n realms describe pods || true
+          kubectl -n realms logs -l app.kubernetes.io/part-of=atlas-realms --all-containers --prefix --tail=200 || true
+          kubectl -n realms logs -l cnpg.io/cluster=realms-db --all-containers --prefix --tail=200 || true
+          kubectl -n cnpg-system logs deployment/cnpg-controller-manager --tail=200 || true

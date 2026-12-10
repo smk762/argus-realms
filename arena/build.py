@@ -15,18 +15,23 @@ What goes in:
   q88 files (tiles/<id>/<style>/<z>/<x>/<y>.webp; tiles_webp.py, cached in arena/.cache/tiles), with the block's
   open sea painted in (sea_fill.py). Plain files on purpose: Pages doesn't serve HTTP range requests (no PMTiles).
   A region without its tiles here gets the placeholder basemap;
+- the optional chat (chat/, issue #59): the page's actions and network from arena/src/chat, the agent runtime from
+  arena/vendor/agentify-website (pinned; `scripts/vendor_agentify.py check`), and the network built and checked by
+  that runtime's own build_network.mjs (needs node). Nothing in it loads until the player opens the chat;
 - _headers with the CSP and cache rules for Cloudflare Pages.
 
 Needs the project venv (`make install`) and `npm ci` in arena/.
 """
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
 import re
 import shutil
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -40,6 +45,9 @@ PYODIDE = HERE / "node_modules" / "pyodide"
 CACHE = HERE / ".cache" / "wheels"
 PYODIDE_CORE = ("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json")
 PACKAGES = ("h3", "pydantic")  # loadPackage() pulls their dependencies from the lock file
+# Styles whose painted open sea is too busy for sea_fill's colour match (cyberpunk: rain and circuit lines). Their
+# painted sea fades into the fill a few km offshore, by Atlas's sea mask (data/masks/<region>.png), where there is one.
+MASKED_SEA = {"cyberpunk", "minecraft"}
 TILE_QUALITY = 88  # WebP quality for the painted tiles (DESIGN.md: q80-q92 and AVIF compared)
 DH_FILES = ("dh-theme.js", "dh-tokens.css", "dh-strip.css", "dh-badge.css")
 # argus-atlas parts the browser never imports (servers, CLI, model backends, templates).
@@ -47,6 +55,20 @@ ATLAS_SKIP = ("server", "backends", "templates", "cli.py", "__pycache__")
 
 MAPLIBRE = "https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl"
 BASEMAP = "https://tiles.openfreemap.org"
+AGENTIFY = HERE / "vendor" / "agentify-website"
+# The chat's LLM providers: the ones the runtime's settings panel offers (runtime/ui.js, openrouter-connect.js,
+# otari-connect.js). The player's browser calls them directly with the player's own key; nothing else is added, and no
+# third-party script, since any script on this origin could read the key.
+LLM_PROVIDERS = (
+    "https://openrouter.ai",
+    "https://otari.ai",
+    "https://api.otari.ai",
+    "https://eu.api.otari.ai",
+    "https://api.openai.com",
+    "https://api.anthropic.com",
+    "https://generativelanguage.googleapis.com",
+    "https://api.groq.com",
+)
 
 
 # -- page checks ---------------------------------------------------------------------------------
@@ -71,16 +93,47 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html has inline styles: put them in style.css (the CSP allows none)")
 
 
+# Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the tag
+# loads this one script. It reports to this site's own /cdn-cgi/rum, so connect-src is unchanged.
+BEACON = "https://static.cloudflareinsights.com"
+
+
+def _js_template(source: str, start: str) -> str:
+    """The text of a JS template literal that begins at `start` in `source`. Only a plain one (no ${...} and no
+    escapes, so its source is its value); anything else stops the build rather than hash the wrong text."""
+    i = source.find(start)
+    if i < 0:
+        sys.exit(f"agent runtime: {start!r} not found (did a re-sync change it?)")
+    i += len(start)
+    j = source.index("`", i)
+    text = source[i:j]
+    if "${" in text or "\\" in text:
+        sys.exit(f"agent runtime: {start!r} is not a plain template literal; hash it another way")
+    return text
+
+
+def runtime_style_hash() -> str:
+    """CSP hash of the one <style> the agent runtime injects (runtime/ui.js mountApp: BASE_CSS, which starts with
+    cruse-render.js's PRESENTATION_CSS). Hashing it keeps style-src free of 'unsafe-inline'; the runtime's few style=""
+    attributes stay blocked and chat.css stands in for them."""
+    rt = AGENTIFY / "runtime"
+    presentation = _js_template((rt / "cruse-render.js").read_text(), "export const PRESENTATION_CSS = `")
+    base = _js_template((rt / "ui.js").read_text(), "const BASE_CSS = PRESENTATION_CSS + `")
+    digest = hashlib.sha256((presentation + base).encode()).digest()
+    return f"'sha256-{base64.b64encode(digest).decode()}'"
+
+
 def headers() -> str:
     """Cloudflare Pages _headers. 'wasm-unsafe-eval' lets Pyodide compile its WebAssembly (it allows no JS eval);
-    the game runs in a same-origin module worker, MapLibre's tile worker from a blob: URL."""
+    the game runs in a same-origin module worker, MapLibre's tile worker from a blob: URL. The chat adds its LLM
+    providers to connect-src and its runtime's one <style> by hash."""
     csp = "; ".join(
         [
             "default-src 'self'",
-            f"script-src 'self' 'wasm-unsafe-eval' {MAPLIBRE}.js",
-            f"style-src 'self' {MAPLIBRE}.css",
+            f"script-src 'self' {BEACON} 'wasm-unsafe-eval' {MAPLIBRE}.js",
+            f"style-src 'self' {MAPLIBRE}.css {runtime_style_hash()}",
             f"img-src 'self' data: blob: {BASEMAP}",
-            f"connect-src 'self' {BASEMAP}",
+            f"connect-src 'self' {BASEMAP} {' '.join(LLM_PROVIDERS)}",
             "worker-src 'self' blob:",
             "child-src 'self' blob:",
             "font-src 'self'",
@@ -130,6 +183,13 @@ def _wheels(lock: dict) -> list[dict]:
     return [pkgs[n] for n in sorted(seen)]
 
 
+def download(url: str) -> bytes:
+    """The body at an https URL. urllib also opens file:, ftp: and data:, so anything else is refused."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"refusing a non-http(s) URL: {url!r}")
+    return urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - scheme checked above
+
+
 def copy_pyodide(dest: Path) -> list[str]:
     if not PYODIDE.exists():
         sys.exit("arena/node_modules/pyodide is missing: run `npm ci` in arena/")
@@ -144,7 +204,7 @@ def copy_pyodide(dest: Path) -> list[str]:
         if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != pkg["sha256"]:
             url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{pkg['file_name']}"
             print(f"  fetching {pkg['file_name']}")
-            data = urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - fixed https URL
+            data = download(url)
             if hashlib.sha256(data).hexdigest() != pkg["sha256"]:
                 sys.exit(f"{pkg['file_name']}: sha256 does not match pyodide-lock.json")
             cached.write_bytes(data)
@@ -241,7 +301,7 @@ def world_manifest(r: dict, tiles: Path | None) -> dict:
     return m
 
 
-def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path) -> tuple[int, int]:
+def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path, mask: Path | None = None) -> tuple[int, int]:
     """An XYZ folder of WebP q88 tiles per style (indistinguishable from the PNGs at device scale 2 and ~10x smaller,
     see DESIGN.md), with the block's open-sea chunks painted in (sea_fill.py), built once per set of source tiles and
     cached. Returns the source tile count and the bytes written."""
@@ -258,8 +318,10 @@ def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path) -> tuple[
     n = size = 0
     for s in manifest["styles"]:
         src = sorted((tiles / s["name"]).rglob("*.png"))
+        coast = mask if s["name"] in MASKED_SEA and mask is not None and mask.exists() else None
+        coast_key = hashlib.sha256(coast.read_bytes()).hexdigest() if coast else "-"
         key = hashlib.sha256(
-            f"xyz:webp{TILE_QUALITY}:fill{FILL_VERSION}:{sorted(sea)}".encode()
+            f"xyz:webp{TILE_QUALITY}:fill{FILL_VERSION}:{sorted(sea)}:coast{coast_key}".encode()
             + b"".join(f"{p}:{p.stat().st_size}:{p.stat().st_mtime_ns}".encode() for p in src)
         ).hexdigest()[:16]
         cached = HERE / ".cache" / "tiles" / f"{s['name']}-{key}"
@@ -268,8 +330,11 @@ def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path) -> tuple[
             got = sea_sample(tiles, s["name"], manifest)
             if got and sea:
                 root = HERE / ".cache" / "filled"
-                r = fill(tiles, s["name"], manifest, sea, got[0], root)
-                print(f"  painted {r['sea_chunks']} open-sea chunks into {s['name']} ({r['tiles_written']} tiles)")
+                r = fill(tiles, s["name"], manifest, sea, got[0], root, coast)
+                faded = ", painted sea faded offshore" if coast else ""
+                print(
+                    f"  painted {r['sea_chunks']} open-sea chunks into {s['name']} ({r['tiles_written']} tiles{faded})"
+                )
             print(f"  encoding {s['name']} ({len(src)} source tiles, WebP q{TILE_QUALITY})")
             if cached.exists():
                 shutil.rmtree(cached)
@@ -319,7 +384,9 @@ def build(out: Path, use_tiles: bool) -> None:
         shutil.rmtree(out)
     out.mkdir(parents=True)
     for p in SRC.iterdir():
-        shutil.copy2(p, out / p.name)
+        (shutil.copytree if p.is_dir() else shutil.copy2)(p, out / p.name)
+    add_chat(out / "chat")
+    version_assets(out)
     (out / "vendor" / "dh").mkdir(parents=True)
     for f in DH_FILES:
         shutil.copy2(DH / f, out / "vendor" / "dh" / f)
@@ -351,7 +418,8 @@ def build(out: Path, use_tiles: bool) -> None:
         add_fog(out, manifest)
         if tiles is not None and not manifest["placeholder"]:
             prefix = f"tiles/{r['id']}"
-            n, size = copy_tiles(tiles, out / prefix, manifest, ROOT / r["outline"])
+            mask = ROOT / "data" / "masks" / f"{r['id']}.png"
+            n, size = copy_tiles(tiles, out / prefix, manifest, ROOT / r["outline"], mask)
             add_sea(tiles, out / prefix, manifest, prefix)
             names = ", ".join(s["name"] for s in manifest["styles"])
             print(f"  {r['id']}: {n} source tiles -> {size / 2**20:.1f} MiB of WebP tiles ({names})")
@@ -375,6 +443,51 @@ def build(out: Path, use_tiles: bool) -> None:
     print(f"arena/dist: {len(files)} files, {total / 2**20:.1f} MiB; largest {biggest.relative_to(out)} "
           f"{biggest.stat().st_size / 2**20:.1f} MiB")  # fmt: skip
     check_pages_limits(out, files)
+
+
+def add_chat(chat: Path) -> None:
+    """The chat's runtime (the pinned vendored copy) beside its actions, and its network built and checked by the
+    runtime's own build: realms.network.json, plus the discovery files and the action bridge it writes (the bridge
+    shares no actions; frame-ancestors 'none' keeps other sites from framing it)."""
+    import subprocess
+
+    sys.path.insert(0, str(HERE / "scripts"))
+    from vendor_agentify import problems
+
+    bad = problems()
+    if bad:
+        sys.exit("arena/vendor/agentify-website differs from its pin: " + "; ".join(bad))
+    shutil.copytree(AGENTIFY / "runtime", chat / "runtime")
+    node = shutil.which("node")
+    if node is None:
+        sys.exit("the chat's network is built with node (arena/vendor/agentify-website/scripts/build_network.mjs)")
+    build = AGENTIFY / "scripts" / "build_network.mjs"
+    r = subprocess.run(
+        [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0 or "WARNING" in r.stdout + r.stderr:
+        sys.exit(f"the chat's network failed its check:\n{r.stdout}{r.stderr}")
+
+
+def _version(out: Path, page: str, ref: str, asset: str) -> None:
+    """Point `ref` in `page` at `asset?v=<content hash>`."""
+    tag = hashlib.sha256((out / asset).read_bytes()).hexdigest()[:12]
+    text = (out / page).read_text()
+    if text.count(ref) != 1:
+        sys.exit(f"arena/src/{page}: expected {ref} once, to version {asset}")
+    (out / page).write_text(text.replace(ref, ref.replace(asset, f"{asset}?v={tag}")))
+
+
+def version_assets(out: Path) -> None:
+    """Content-hashed URLs for the page's code: Cloudflare gives .js and .css a 4-hour browser max-age, so a fixed
+    URL let a browser pair a new index.html with the last deploy's app.js. The worker first, so app.js's hash
+    covers it."""
+    _version(out, "app.js", 'new Worker("worker.mjs"', "worker.mjs")
+    _version(out, "app.js", 'import("./chat/mount.js")', "chat/mount.js")
+    _version(out, "index.html", 'src="app.js"', "app.js")
+    _version(out, "index.html", 'href="style.css"', "style.css")
 
 
 def check_pages_limits(out: Path, files: list[Path]) -> None:

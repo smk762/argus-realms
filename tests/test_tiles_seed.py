@@ -105,6 +105,37 @@ def test_export_refuses_tiles_that_disagree(tmp_path):
         export(maps, tmp_path / "tiles")
 
 
+def test_export_replaces_a_tile_left_by_an_earlier_export(tmp_path):
+    maps, out = tmp_path / "maps", tmp_path / "tiles"
+    write_chunk(maps, "antique", WELLINGTON)
+    export(maps, out)
+    stale = out / "antique/10/1009/641.png"
+    fresh = stale.read_bytes()
+    stale.write_bytes(b"stale")
+    export(maps, out)
+    assert stale.read_bytes() == fresh
+
+
+def test_export_removes_tiles_the_bake_no_longer_has(tmp_path):
+    import shutil
+
+    maps, out = tmp_path / "maps", tmp_path / "tiles"
+    write_chunk(maps, "antique", WELLINGTON)
+    write_chunk(maps, "antique", (10, 1012, 641))
+    export(maps, out)
+    (out / "antique" / "legend.png").write_bytes(b"not a tile")
+    shutil.rmtree(maps / "antique" / "antique-10-1012-641")
+    export(maps, out, overview_min=9)
+    fresh = tmp_path / "fresh"
+    export(maps, fresh, overview_min=9)
+    listing = lambda root: sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))  # noqa: E731
+    assert listing(out / "antique") == sorted([*listing(fresh / "antique"), "legend.png"])
+    # A maps dir with no bake in it is not a reason to delete an export.
+    shutil.rmtree(maps / "antique" / "antique-10-1009-641")
+    export(maps, out, overview_min=9)
+    assert (out / "antique/10/1009/641.png").exists()
+
+
 def test_plan_hexes_fog_land_and_spawns():
     land = land_cells(NZ, 5)
     ready = {(10, x, y) for x in range(1007, 1012) for y in range(639, 644)}
@@ -185,3 +216,33 @@ def test_a_re_export_without_names_removes_the_old_labels(tmp_path):
     assert export_labels(maps, out) == 1 and (out / "labels.geojson").exists()
     (job / "labels.geojson").unlink()
     assert export_labels(maps, out) == 0 and not (out / "labels.geojson").exists()
+
+
+def test_clip_ring_closes_once_and_drops_what_only_touches_the_box():
+    from atlas_realms.seed import _clip_ring
+
+    square = [(1, 1), (2, 1), (2, 2), (1, 2), (1, 1)]
+    assert _clip_ring(square, (0, 0, 3, 3)) == square  # wholly inside: unchanged, closed once
+    assert _clip_ring([(3, 0), (4, 0), (4, 3), (3, 3), (3, 0)], (0, 0, 3, 3)) == []  # touches the east edge only
+    assert _clip_ring([(3, 3), (4, 3), (4, 4), (3, 3)], (0, 0, 3, 3)) == []  # touches a corner
+
+
+# --- `python -m atlas_realms.seed` arguments: spawn points south of the equator, in either form ---
+
+
+def test_a_southern_spawn_parses_with_or_without_the_equals_sign():
+    from atlas_realms.seed import parse_args
+
+    a = parse_args(
+        ["m.json", "o.geojson", "--spawn", "-33.8,151.2", "--spawn=-41.2865,174.7762", "--spawn", "64.1,-21.9"]
+    )
+    assert a.spawn == [(-33.8, 151.2), (-41.2865, 174.7762), (64.1, -21.9)]
+
+
+@pytest.mark.parametrize("bad", ["-33.8", "1,2,3", "x,y", "95,0"])
+def test_a_spawn_must_be_one_lat_lng_point(bad, capsys):
+    from atlas_realms.seed import parse_args
+
+    with pytest.raises(SystemExit):
+        parse_args(["m.json", "o.geojson", f"--spawn={bad}"])
+    assert "--spawn" in capsys.readouterr().err

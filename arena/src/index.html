@@ -6,6 +6,22 @@
   <title>Realms: solo arena</title>
   <meta name="description" content="Realms, the argus-atlas minigame: you against eight bots on a painted map: Cook Strait, Iceland and more. Runs entirely in your browser.">
   <meta name="color-scheme" content="dark">
+  <!-- Link preview card. Crawlers don't run JS, so these stay in the served HTML; og.png ships from arena/src. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dragonhound Labs">
+  <meta property="og:title" content="Realms: solo arena">
+  <meta property="og:description" content="Realms, the argus-atlas minigame: you against eight bots on a painted map: Cook Strait, Iceland and more. Runs entirely in your browser.">
+  <meta property="og:url" content="https://realms.dragonhound.dev/">
+  <meta property="og:image" content="https://realms.dragonhound.dev/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Realms in dark mode: Cook Strait painted by argus-atlas under a hex grid, with coloured bot territories and unit shields on both coasts">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Realms: solo arena">
+  <meta name="twitter:description" content="Realms, the argus-atlas minigame: you against eight bots on a painted map: Cook Strait, Iceland and more. Runs entirely in your browser.">
+  <meta name="twitter:image" content="https://realms.dragonhound.dev/og.png">
+  <meta name="twitter:image:alt" content="Realms in dark mode: Cook Strait painted by argus-atlas under a hex grid, with coloured bot territories and unit shields on both coasts">
+  <link rel="canonical" href="https://realms.dragonhound.dev/">
   <!-- The argus-atlas favicon set (copied from site/ at build time), unchanged. -->
   <link rel="icon" href="favicon.ico" sizes="any">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -38,6 +54,8 @@
     <li><a href="https://sightline.dragonhound.dev/" data-dh-site="sightline">Sightline</a></li>
     <li><a href="https://mask.dragonhound.dev/" data-dh-site="mask">Mask</a></li>
     <li><a href="https://quarry.dragonhound.dev/" data-dh-site="quarry">Quarry</a></li>
+    <li><a href="https://proof.dragonhound.dev/" data-dh-site="proof">Proof</a></li>
+    <li><a href="https://iris.dragonhound.dev/" data-dh-site="iris">Iris</a></li>
   </ul>
   <p class="dh-strip-label">Live demo<span class="dh-strip-more" data-dh-label="recorded"> · recorded output</span><span class="dh-strip-more" data-dh-label="browser" hidden> · runs in your browser</span></p>
 </nav>
@@ -62,6 +80,8 @@
           <option value="shield">shield</option></select></label>
         <button id="pause">Pause</button>
         <button id="quit" title="End this game and start a new one">New game</button>
+        <button type="button" id="chat-open" aria-expanded="false" aria-controls="chat"
+          title="Give orders in plain words, on your own AI key (optional)">Chat</button>
       </section>
     </div>
 
@@ -99,6 +119,17 @@
       </div>
     </aside>
 
+    <!-- Optional chat (issue #59): loaded only when opened (chat/mount.js), on the player's own LLM key. -->
+    <aside id="chat" hidden aria-labelledby="chat-title">
+      <div class="row chat-head"><h2 id="chat-title">Chat</h2>
+        <button type="button" id="chat-close" aria-label="Close the chat">✕</button></div>
+      <p class="small chat-note">Give orders in plain words ("go destroy Jackal") or ask what to do next. It runs on
+        your own AI key: what you type, and what you can see of this game, go from this browser straight to the
+        provider you pick, and nowhere else. Free models may keep what you send. The game never needs the chat.</p>
+      <p id="chat-status" class="small" role="status"></p>
+      <div id="agent-app"></div>
+    </aside>
+
     <footer id="bar">
       <div class="bar-row">
         <section id="me">
@@ -122,6 +153,7 @@
           <span class="sep"></span>
           <select id="swap"></select>
           <button id="swap-go">Swap class</button>
+          <button type="button" id="look-open" title="Change your colours">Look</button>
         </section>
       </div>
       <div id="attribution"></div>
@@ -166,6 +198,22 @@
       <p id="report-lead" class="small"></p>
       <div id="report-stories"></div>
       <button value="close">Back to the war</button>
+    </form>
+  </dialog>
+
+  <dialog id="look" closedby="any" aria-labelledby="look-title">
+    <form method="dialog">
+      <h1 id="look-title">Your look</h1>
+      <div id="look-preview"></div>
+      <div id="look-parts"></div>
+      <p class="small">Your tunic colour is also the colour of your land.</p>
+      <div class="buttons look-actions">
+        <button type="button" id="look-roll">🎲 Roll all</button>
+        <button type="button" id="look-reset">Reset</button>
+        <span class="grow"></span>
+        <button value="cancel">Cancel</button>
+        <button value="save" autofocus>Save</button>
+      </div>
     </form>
   </dialog>
 

@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from atlas_realms.api import create_app
@@ -38,6 +39,17 @@ def test_solo_session_flow(client):
     me = next(u for u in st["units"] if u["user_id"] == st["you"])
     assert me["class"] == "tank" and len(st["players"]) == 9
     assert client.post(f"/api/solo/{sid}/control", json={"paused": True}).json()["paused"] is True
+
+
+def test_a_session_id_is_an_unguessable_bearer_key(client):
+    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits."""
+    import base64
+
+    sids = {client.post("/api/solo", json={}).json()["id"] for _ in range(2)}
+    assert len(sids) == 2
+    for sid in sids:
+        assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) * 8 >= 128
+    assert client.get("/api/solo/" + "A" * 22 + "/state").status_code == 404
 
 
 def test_bad_input(client):
@@ -94,3 +106,62 @@ def test_the_bot_roster_is_bounded(client):
     from atlas_realms.bots import PERSONALITIES
 
     assert client.post("/api/solo", json={"bots": ["settler"] * (len(PERSONALITIES) + 1)}).status_code == 422
+
+
+def test_one_client_cannot_fill_the_arena(client, monkeypatch):
+    import atlas_realms.api as api
+
+    monkeypatch.setattr(api, "MAX_SESSIONS", 3)
+    monkeypatch.setattr(api, "MAX_PER_CLIENT", 2)
+    first = client.post("/api/solo", json={}).json()["id"]
+    second = client.post("/api/solo", json={}).json()["id"]
+    client.get(f"/api/solo/{first}/state")  # second is now this client's least recently used game
+    third = client.post("/api/solo", json={})
+    assert third.status_code == 200  # a new game still starts: it replaces the client's own oldest
+    assert client.get(f"/api/solo/{second}/state").status_code == 404
+    assert client.get(f"/api/solo/{first}/state").status_code == 200
+    other = TestClient(client.app, client=("203.0.113.9", 50000))
+    assert other.post("/api/solo", json={}).status_code == 200  # a slot was left for somebody else
+
+
+def test_a_game_that_is_never_built_costs_the_client_none_of_its_games(client, monkeypatch):
+    import atlas_realms.api as api
+
+    monkeypatch.setattr(api, "MAX_PER_CLIENT", 1)
+    first = client.post("/api/solo", json={}).json()["id"]
+
+    def broken(*args, **kwargs):
+        raise HTTPException(503, "the arena is busy: try again shortly")
+
+    working = api.build_world
+    monkeypatch.setattr(api, "build_world", broken)
+    assert client.post("/api/solo", json={}).status_code == 503
+    assert client.get(f"/api/solo/{first}/state").status_code == 200  # the client's game outlived the failed build
+
+    # The failed build held no slot: the retry builds, and the client still holds exactly one game (its quota).
+    monkeypatch.setattr(api, "build_world", working)
+    retry = client.post("/api/solo", json={})
+    assert retry.status_code == 200
+    assert client.get(f"/api/solo/{retry.json()['id']}/state").status_code == 200
+    assert client.get(f"/api/solo/{first}/state").status_code == 404  # one slot: the new game took the old one's
+
+
+def test_world_health_is_alive_while_starting_but_not_ready(monkeypatch):
+    """`?checks=0` is the liveness probe: a region still migrating must not get the API restarted."""
+    import atlas_realms.api as api
+
+    def unreachable(region):
+        raise ConnectionError("not yet")
+
+    monkeypatch.setattr(api, "region_ready", unreachable)
+    client = TestClient(api.create_world_app(["cook-strait"]))  # no `with`: the readiness watcher never runs
+    r = client.get("/health")
+    assert r.status_code == 503 and r.json()["status"] == "starting"
+    r = client.get("/health?checks=0")
+    assert r.status_code == 200 and r.json()["status"] == "starting"
+
+
+def test_odds_route(client):
+    sid = client.post("/api/solo", json={}).json()["id"]
+    o = client.get(f"/api/solo/{sid}/odds").json()
+    assert set(o) == {"tick", "on_map", "shielded", "odds"}

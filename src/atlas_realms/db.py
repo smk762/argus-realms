@@ -2,6 +2,8 @@
 
 Migrations are plain SQL files in `migrations/`, applied in name order, each in its own
 transaction, and recorded in `schema_migrations`. There is no down-migration: fix forward.
+
+h3-pg's function names differ from h3-py's: e.g. `h3_grid_disk` exists, but `h3_grid_ring` is `h3_grid_ring_unsafe`.
 """
 
 import os
@@ -13,6 +15,7 @@ import structlog
 log = structlog.get_logger()
 
 DEFAULT_DSN = "postgresql://atlas:atlas@127.0.0.1:5433/atlas_realms"
+CONNECT_TIMEOUT = 10  # seconds: a server behind a NetworkPolicy that drops the packets must not hang the caller
 
 
 def dsn() -> str:
@@ -25,7 +28,7 @@ def connect(url: str | None = None) -> psycopg.Connection:
     In psycopg's default mode the first statement opens an implicit transaction, and every later
     `conn.transaction()` becomes a savepoint inside it that only commits when the connection closes.
     """
-    return psycopg.connect(url or dsn(), autocommit=True)
+    return psycopg.connect(url or dsn(), autocommit=True, connect_timeout=CONNECT_TIMEOUT)
 
 
 def migration_files() -> list[tuple[str, str]]:
