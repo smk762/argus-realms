@@ -70,8 +70,21 @@ const reply = (body, status, type, ttl) =>
     headers: { ...CORS, "Content-Type": type, "Cache-Control": `public, max-age=${ttl}` },
   });
 
+const ABOUT = `Atlas tile server: the painted maps of https://atlas.dragonhound.dev that are too big for static hosting.
+
+  /aus/manifest.json                        the area's styles and layers
+  /aus/labels.geojson                       its place names
+  /aus/<layer>-<style>/<z>/<x>/<y>.png      one 256 px tile (layer: coast or inland)
+
+Painted by argus-atlas (https://github.com/smk762/argus-atlas) from Copernicus DEM GLO-30
+(© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the EU and ESA)
+and © OpenStreetMap contributors (ODbL 1.0).
+`;
+
 async function serve(req, env) {
-  const r = route(new URL(req.url).pathname);
+  const path = new URL(req.url).pathname;
+  if (path === "/") return reply(ABOUT, 200, "text/plain; charset=utf-8", FILE_TTL);
+  const r = route(path);
   if (!r) return reply("not found\n", 404, "text/plain", FILE_TTL);
   if (r.kind === "file") {
     const obj = await env.MAPS.get(r.key);
