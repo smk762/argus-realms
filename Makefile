@@ -61,6 +61,8 @@ tiles:  ## Export every area's chunks ($$MAPS/areas/<area>/<style>/<job>) to var
 # Atlas's published areas: the baked ones. bonifacio, seto, salish and cape have plans (bakes/<id>.sh) and AREA_INFO in
 # scripts/build_static.py; add each here once baked. The arena's regions (arena/regions.json) paint from the same exports.
 AREAS ?= iceland reunion cook-strait
+# Areas served from R2 by the tile Worker (build_static.py REMOTE_TILES): no export, pack or sea mask here.
+REMOTE_AREAS ?= australia
 # Overview tiles go one level below each area's chunk zoom (Iceland z7, Reunion z11).
 OVERVIEW_MIN_iceland ?= 6
 OVERVIEW_MIN_reunion ?= 10
@@ -77,11 +79,11 @@ tiles-fetch:  ## Download the tiles data/tiles.lock.json names, checked against 
 	$(UV) run --no-sync python scripts/tiles_release.py fetch --areas "$(AREAS)"
 
 static: tiles  ## Static map demo (no game, areas in $$MAPS/areas/<area>/<style>/<job>) in dist/static, e.g. for Cloudflare Pages
-	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS)"
+	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
 sea-masks: static  ## Remake data/masks (where painted sea may show) from the OpenFreeMap ocean, then rebuild dist/static
 	$(foreach a,$(AREAS),$(UV) run scripts/sea_mask.py --tiles dist/static/tiles --area $(a) --out data/masks &&) true
-	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS)"
+	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
 preview: tiles  ## Solo arena in the browser at http://127.0.0.1:8110
 	$(UV) run --no-sync python -m atlas_realms.api --tiles var/tiles-areas/cook-strait --port 8110

@@ -52,6 +52,9 @@ with its first cell unchanged.
   (`node scripts/sync-shared.mjs <this repo> --dest site/vendor/dh` from dragonhound-site),
   `arena/vendor/agentify-website/` (`python arena/scripts/vendor_agentify.py sync <checkout>`), and the bake plans in
   `bakes/` (`make bake-plans` from `bakes/plans.json`).
+- An Atlas area too big for Pages (Australia) is served from R2 by the tile Worker (`deploy/tiles-worker`,
+  tiles.dragonhound.dev); the page reads its manifest (`python -m atlas_realms.remote`) at run time. It is listed in
+  `REMOTE_AREAS`, not `AREAS`, and is not held to the docs' build (docs/deploy.md section 9).
 - Adding a region end to end (outline → bake plan → bake → Atlas → arena → shared world) is `docs/regions.md`; keep it
   in step when a stage changes. After editing `deploy/k8s/overlays/dev/regions.txt`, run `make k8s-regions`.
 - **Modern Web Guidance.** `.claude/settings.json` enables Chrome's [modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance)

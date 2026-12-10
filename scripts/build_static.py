@@ -64,6 +64,11 @@ INLINE_SCRIPT = re.compile(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S
 # outline extent (Natural Earth 10m, rounded outward), or for a 7x7 block its land chunks' extent; the tiles' own
 # bounds include the chunks' sea around it. The build publishes the areas named by --areas (the Makefile's AREAS,
 # what has been baked), so shipping a newly baked area is one word there.
+#
+# An area with `remote` is too big for Pages (Australia: ~62,000 tiles per style and layer). Its mosaics stay in R2
+# and the tile Worker (deploy/tiles-worker) serves them; the page reads the area's manifest from there
+# (atlas_realms.remote writes it), so a newly published layer shows without a rebuild. It has no export here.
+REMOTE_TILES = "https://tiles.dragonhound.dev"
 AREA_INFO = [
     {"id": "iceland", "label": "Iceland", "frame": [-24.55, 63.39, -13.49, 66.57]},
     {"id": "reunion", "label": "Réunion", "frame": [55.22, -21.38, 55.86, -20.86]},
@@ -74,8 +79,15 @@ AREA_INFO = [
     {"id": "seto", "label": "Seto Inland Sea", "frame": [132.18, 33.13, 134.65, 35.18]},
     {"id": "salish", "label": "Salish Sea", "frame": [-124.81, 47.51, -122.34, 49.16]},
     {"id": "cape", "label": "Cape Peninsula", "frame": [17.92, -34.89, 19.69, -33.13]},
+    # The mainland and Tasmania (Natural Earth 10m, rounded outward). Baked by the GCP queue, not bakes/<id>.sh.
+    {
+        "id": "australia",
+        "label": "Australia",
+        "frame": [113.15, -43.65, 153.65, -10.65],
+        "remote": f"{REMOTE_TILES}/aus",
+    },
 ]
-DEFAULT_AREAS = ("iceland", "reunion", "cook-strait")
+DEFAULT_AREAS = ("iceland", "reunion", "cook-strait", "australia")
 AREAS = [a for a in AREA_INFO if a["id"] in DEFAULT_AREAS]
 
 
@@ -104,6 +116,7 @@ DOC_LINKS = {
     "chunk": "chunks-and-mosaic-one-chunk",
     "block": "chunks-and-mosaic-a-block-of-chunks",
     "labels": "chunks-and-mosaic-place-names",
+    "mosaic": "cli-argus-atlas-mosaic",
     "gate": "alignment-gate",
     "cli": "cli",
     "overview": "overview",
@@ -140,9 +153,10 @@ def _sha256(text: str) -> str:
 BEACON = "https://static.cloudflareinsights.com"
 
 
-def security_headers(html: str, *others: str) -> str:
+def security_headers(html: str, *others: str, tile_origins: tuple[str, ...] = ()) -> str:
     """Response headers for every path: a CSP that hashes the pages' inline <style>s (index.html, then any other page
-    such as the docs page, whose inlined vendored stylesheets hash the same), plus the companion headers."""
+    such as the docs page, whose inlined vendored stylesheets hash the same), plus the companion headers.
+    `tile_origins` are the remote areas' tile servers, which the page fetches tiles, manifests and names from."""
     for i, page in enumerate((html, *others)):
         if INLINE_SCRIPT.search(page):
             name = "site/index.html" if i == 0 else f"page {i + 1} (the docs page)" if i == 1 else f"page {i + 1}"
@@ -155,7 +169,7 @@ def security_headers(html: str, *others: str) -> str:
             f"script-src 'self' {BEACON} {MAPLIBRE}.js",
             f"style-src 'self' {MAPLIBRE}.css {styles}".strip(),
             f"img-src 'self' data: blob: {BASEMAP}",
-            f"connect-src 'self' {BASEMAP}",
+            " ".join(["connect-src 'self'", BASEMAP, *dict.fromkeys(tile_origins)]),
             "worker-src blob:",
             "child-src blob:",
             "font-src 'self'",
@@ -290,6 +304,8 @@ def check_sync(tiles: Path, record: dict, areas: list[dict]) -> None:
         sys.exit("no areas to publish")
     builds = {}
     for area in areas:
+        if area.get("remote"):
+            continue  # its bake record is in its own manifest, read by the page (see remote_entry)
         manifest_path = tiles / area["id"] / "manifest.json"
         if not manifest_path.exists():
             sys.exit(f"{manifest_path} not found: export the area's tiles first (make static)")
@@ -304,6 +320,27 @@ def check_sync(tiles: Path, record: dict, areas: list[dict]) -> None:
         sys.exit(str(exc))
 
 
+def origin(url: str) -> str:
+    # https only, except a local Worker (wrangler dev) for a preview build (--remote-tiles).
+    m = re.match(r"(?:https://[a-z0-9.-]+|http://(?:127\.0\.0\.1|localhost))(?::\d+)?(?=/|$)", url)
+    if not m:
+        sys.exit(f"remote tiles must be served over https: {url}")
+    return m.group(0)
+
+
+def remote_entry(area: dict, record: dict, links: dict[str, str]) -> dict:
+    """areas.json for an R2 area: where its manifest is. Styles, zooms, bounds, names and how each style was painted
+    come from that manifest at run time (site/app.js), so layers published after this build show without one.
+    Not checked against the docs' build (check_sync): the page names the build each style was baked with."""
+    origin(area["remote"])
+    return {
+        **area,
+        "attribution": ATTRIBUTION,
+        "atlas": {k: record["atlas"][k] for k in ("version", "commit")},
+        "docs": links,
+    }
+
+
 def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
     areas = AREAS if areas is None else areas
     check_strip((ROOT / "site" / "index.html").read_text())
@@ -316,6 +353,9 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
     )
     listing = []
     for area in areas:
+        if area.get("remote"):
+            listing.append(remote_entry(area, record, links))
+            continue
         src = tiles / area["id"]
         manifest_path = src / "manifest.json"
         if not manifest_path.exists():
@@ -366,8 +406,12 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
     for entry in record["files"].values():
         if entry["as"].startswith("img/"):
             shutil.copy2(atlas_docs.VENDOR / entry["as"], docs_dir / atlas_docs.IMG_DIR / Path(entry["as"]).name)
-    (out / "_headers").write_text(HEADERS + security_headers(page, docs_html))
-    first = listing[0]
+    origins = tuple(origin(a["remote"]) for a in listing if a.get("remote"))
+    (out / "_headers").write_text(HEADERS + security_headers(page, docs_html, tile_origins=origins))
+    local = [a for a in listing if not a.get("remote")]
+    if not local:
+        sys.exit("no exported area: the og.jpg card is rendered from one")
+    first = local[0]
     render_og(tiles / first["id"], first["styles"][0], first["frame"], out / "og.jpg", z=first["chunk_zoom"] + 1)
     count, size = check_limits(out)
     print(f"{out}: {count} files, {size / 1024 / 1024:.1f} MiB, areas {', '.join(a['id'] for a in listing)}")
@@ -400,6 +444,12 @@ def main() -> None:
         help="Space- or comma-separated area ids to publish (the Makefile's AREAS); each needs its export and AREA_INFO",
     )
     p.add_argument(
+        "--remote-tiles",
+        default=REMOTE_TILES,
+        help=f"The tile Worker the remote areas are served from (default {REMOTE_TILES}); "
+        "http://127.0.0.1:8787 for a local `wrangler dev`",
+    )
+    p.add_argument(
         "--check",
         action="store_true",
         help="Only check site/ (pasted strip, <html> marker, no inline scripts, CSP renders) and the imported "
@@ -409,7 +459,11 @@ def main() -> None:
     if a.check:
         check()
         return
-    build(a.tiles, a.out, select_areas([i for i in a.areas.replace(",", " ").split() if i]))
+    areas = select_areas([i for i in a.areas.replace(",", " ").split() if i])
+    for area in areas:
+        if area.get("remote"):
+            area["remote"] = area["remote"].replace(REMOTE_TILES, a.remote_tiles.rstrip("/"), 1)
+    build(a.tiles, a.out, areas)
 
 
 if __name__ == "__main__":
