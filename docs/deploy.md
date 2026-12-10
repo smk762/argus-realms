@@ -116,7 +116,7 @@ npx wrangler@4 pages deploy arena/dist --project-name=argus-realms --branch=main
 - **File count and size.** A deployment holds at most **20,000 files**, each at most **25 MiB**. `build_static.py` checks both.
   - Atlas had about 4,500 files with 2 areas × 7 styles.
   - Each extra zoom level multiplies a style's tiles by about 4, so cap the max zoom per area.
-  - If the site outgrows Pages, move tiles to R2 behind the same domain.
+  - An area that outgrows Pages is served from R2 instead (section 9).
 - **Old deployments keep serving.** Every Pages deployment keeps its own hashed URL. When removing content, delete the old deployments too.
 
 ## 8. The shared world on Kubernetes
@@ -230,3 +230,25 @@ players (more API replicas), and when a dead worker should come back by itself.
 Out of scope for now: painting fog-of-war on demand as GPU jobs (a queue plus an argus-iris lease), multi-node HA,
 GitOps and managed clouds. [argus-halo](https://github.com/smk762/argus-halo) is the suite's Terraform for hosted
 demos. If the shared world is hosted there, it runs these manifests or their images, pinned the same way.
+
+## 9. Areas served from R2 (Australia)
+
+An area too big for Pages keeps its mosaics in the R2 bucket `argus-realms-maps`, as `argus-atlas mosaic` writes them:
+`<area>/mosaic/<layer>-<style>.pmtiles` with a `.json` sidecar and a `.labels.geojson`. Australia (`aus/`, baked by the
+GCP queue, not by `bakes/`) has two layers, `coast` (z11 chunks) and `inland` (z9 chunks).
+
+- **Tile Worker** (`deploy/tiles-worker`, at https://tiles.dragonhound.dev): reads those archives in ranges and serves
+  `/<area>/<layer>-<style>/<z>/<x>/<y>.png`, plus `/<area>/manifest.json` and `/<area>/labels.geojson`. Nothing else in
+  the bucket is reachable. A tile an archive doesn't hold is a 204, an archive that isn't published a 404. Deploy with
+  `npm ci && npx wrangler deploy` in that directory; the token needs Workers Scripts edit, R2 read, and Workers Routes
+  and DNS edit on the zone. `npm test` checks the routing.
+- **Manifest:** `python -m atlas_realms.remote <area> --remote r2:argus-realms-maps` writes `manifest.json` (styles,
+  each style's layers with zooms, bounds and a version per archive, and the bake summary from every chunk's
+  `job.json`) and the merged `labels.geojson`. Run it after any mosaic is published.
+- **Atlas:** the area's `AREA_INFO` entry has `remote` (the Worker URL) and it is listed in the Makefile's
+  `REMOTE_AREAS`, not `AREAS`: it has no export, pack or sea mask. The page reads the manifest when the area is
+  chosen and draws each style's layers, coast on top, so a newly published layer shows without a rebuild.
+  `--remote-tiles http://127.0.0.1:8787` points a build at a local `wrangler dev`.
+- **Docs sync:** a remote area is not checked against `docs/atlas/sync.json` (section 5). Its manifest carries the
+  argus-atlas build of its bake, and "How it was made" names it.
+- **No sea mask yet:** an R2 area's painted sea shows out to its chunks' edge.

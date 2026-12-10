@@ -157,7 +157,8 @@ def test_every_plan_is_an_atlas_area():
 
     plans = {k for k in json.loads((root / "bakes" / "plans.json").read_text()) if not k.startswith("_")}
     assert plans == {p.stem for p in (root / "bakes").glob("*.sh")}
-    assert plans == {a["id"] for a in build_static.AREA_INFO}  # baked or not, each has its label and frame
+    # Baked or not, each has its label and frame. A remote area (served from R2) is baked elsewhere, with no plan here.
+    assert plans == {a["id"] for a in build_static.AREA_INFO if not a.get("remote")}
 
 
 def test_plans_forward_the_gpu_lease_settings_by_name():

@@ -74,3 +74,24 @@ def test_every_off_origin_script_or_stylesheet_has_sri(page: str) -> None:
         if loads and "integrity=" not in tag:
             missing.append(tag)
     assert not missing, f"{page}: add integrity= (and crossorigin) to:\n" + "\n".join(missing)
+
+
+def test_a_remote_area_needs_no_export_and_its_tile_server_joins_connect_src(tmp_path: Path) -> None:
+    record = {"atlas": {"commit": "a" * 40, "version": "0.3.1"}}
+    aus = next(a for a in bs.AREA_INFO if a.get("remote"))
+    with pytest.raises(SystemExit, match="no areas"):  # still: something must be published
+        bs.check_sync(tmp_path, record, [])
+    bs.check_sync(tmp_path, record, [aus])  # no manifest under tmp_path, and not held to the docs' build
+    entry = bs.remote_entry(aus, record, {"mosaic": "/docs/#x"})
+    assert entry["remote"] == aus["remote"] and "styles" not in entry  # those come from its manifest at run time
+    csp = bs.security_headers("<p>ok</p>", tile_origins=(bs.origin(aus["remote"]),))
+    assert f"connect-src 'self' {bs.BASEMAP} {bs.REMOTE_TILES};" in csp
+
+
+@pytest.mark.parametrize(
+    "url", ["http://tiles.example.org/aus", "https://tiles.example.org'/x", "javascript:alert(1)", "//x/aus"]
+)
+def test_remote_tiles_must_be_https_or_a_local_worker(url: str) -> None:
+    with pytest.raises(SystemExit):
+        bs.origin(url)
+    assert bs.origin("http://127.0.0.1:8787/aus") == "http://127.0.0.1:8787"

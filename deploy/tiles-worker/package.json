@@ -1,0 +1,16 @@
+{
+  "name": "atlas-tiles",
+  "private": true,
+  "description": "Atlas tile server: the R2 mosaics as z/x/y PNGs (Cloudflare Worker)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "pmtiles": "4.5.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.0"
+  }
+}
