@@ -143,13 +143,21 @@ def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
     assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
 
 
+def _policy_key(meta: dict) -> str:
+    """A NetworkPolicy's identity: the name, qualified by namespace when the manifest sets one.
+
+    Names are unique per namespace, not cluster-wide, so `default-deny` in two namespaces is two policies."""
+    ns = meta.get("namespace") or ""
+    name = meta["name"]
+    return f"{ns}/{name}" if ns else name
+
+
 def by_name(policies: list[dict]) -> dict[str, dict]:
-    """NetworkPolicy specs by name. Policies are namespaced, so one name in two namespaces would let the later hide
-    the earlier from every check here: a reused name fails instead."""
-    names = [p["metadata"]["name"] for p in policies]
-    reused = sorted({n for n in names if names.count(n) > 1})
+    """NetworkPolicy specs by namespace and name. A name reused inside one namespace hides the earlier policy."""
+    keys = [_policy_key(p["metadata"]) for p in policies]
+    reused = sorted({k for k in keys if keys.count(k) > 1})
     assert not reused, f"NetworkPolicy names used more than once: {reused}"
-    return {p["metadata"]["name"]: p["spec"] for p in policies}
+    return dict(zip(keys, (p["spec"] for p in policies), strict=True))
 
 
 def policy_types(spec: dict) -> list[str]:
@@ -161,7 +169,9 @@ def test_policy_types_default_as_kubernetes_does_and_a_reused_name_fails():
     assert policy_types({"ingress": [{}]}) == ["Ingress"]
     assert policy_types({"egress": [{}]}) == ["Ingress", "Egress"]
     assert policy_types({"policyTypes": ["Egress"]}) == ["Egress"]
-    twice = [{"metadata": {"name": "a", "namespace": ns}, "spec": {}} for ns in ("x", "y")]
+    across = [{"metadata": {"name": "a", "namespace": ns}, "spec": {"ns": ns}} for ns in ("x", "y")]
+    assert by_name(across) == {"x/a": {"ns": "x"}, "y/a": {"ns": "y"}}
+    twice = [{"metadata": {"name": "a", "namespace": "x"}, "spec": {}} for _ in ("one", "two")]
     with pytest.raises(AssertionError, match="used more than once"):
         by_name(twice)
 
