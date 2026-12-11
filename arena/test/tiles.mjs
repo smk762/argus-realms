@@ -36,8 +36,14 @@ try {
     page.on("console", (msg) => { if (msg.type() === "error") problems.push(`${region.id} console: ${msg.text()}`); });
     page.on("pageerror", (e) => problems.push(`${region.id} page error: ${e.message}`));
     page.on("request", (r) => { if (r.headers().range) ranged++; });
-    // A reset, refused or aborted tile never gets a response: it is a failure too.
-    page.on("requestfailed", (r) => { if (TILE.test(r.url())) failures.push([r.url(), r.failure()?.errorText || "failed"]); });
+    // A reset or refused tile never gets a response, so it is a failure. net::ERR_ABORTED is MapLibre
+    // cancelling a tile the new view no longer needs (jumpTo), not a tile that failed to load.
+    page.on("requestfailed", (r) => {
+      if (!TILE.test(r.url())) return;
+      const error = r.failure()?.errorText || "failed";
+      if (error === "net::ERR_ABORTED") return;
+      failures.push([r.url(), error]);
+    });
     page.on("response", (r) => {
       const hit = r.url().match(TILE);
       if (!hit) return;
