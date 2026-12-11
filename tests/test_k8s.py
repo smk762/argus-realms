@@ -1,6 +1,7 @@
 """The Kubernetes manifests (deploy/k8s/): what must hold without a cluster. CI's `k8s` job deploys them on kind and
 runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
+import argparse
 import copy
 import re
 import subprocess
@@ -296,9 +297,19 @@ def test_the_liveness_check_catches_health_by_any_probe():
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
 
-def test_the_db_image_tag_starts_with_its_postgres_version():
+def test_the_db_image_tag_starts_with_its_postgres_version(tmp_path, monkeypatch):
     """CloudNativePG reads the server version from the tag and refuses one that doesn't start with it."""
-    assert k8s.postgres_version() == "16.16"
+    tags = {}
+
+    def fake_image_tag(image, prefix=""):
+        tags[image] = f"{image}:{prefix}0123456789ab"
+        return tags[image]
+
+    monkeypatch.setattr(k8s, "image_tag", fake_image_tag)
+    assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path)) == 0
+    db = tags[k8s.DB_IMAGE]
+    assert db.rpartition(":")[2].startswith(k8s.postgres_version() + "-"), db
+    assert f"value: {db}" in (tmp_path / "kustomization.yaml").read_text()
 
 
 def test_the_operator_is_pinned_by_version_and_digest():
