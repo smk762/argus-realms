@@ -183,7 +183,7 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     assert workers
     for name, p in policies.items():
         if "Ingress" in policy_types(p) and p.get("ingress"):
-            assert not any(selects(p["podSelector"], labels) for labels in workers), name
+            assert not any(selects(p.get("podSelector", {}), labels) for labels in workers), name
     for s in of("Service"):
         selector = s["spec"].get("selector")
         assert not selector or not any(selects({"matchLabels": selector}, labels) for labels in workers), s
@@ -209,7 +209,7 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
         problems.append("realms-db-ingress does not select the realms-db pods")
     sources = []
     for name, p in policies.items():
-        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
+        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p.get("podSelector", {}), DB_POD):
             continue
         for rule in p["ingress"]:
             if not rule.get("from"):
@@ -244,6 +244,18 @@ def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
     # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
     untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
     assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
+
+
+def test_a_policy_with_no_pod_selector_is_reported_instead_of_raising():
+    policies = {
+        "realms-db-ingress": {
+            "podSelector": {"matchLabels": DB_POD},
+            "policyTypes": ["Ingress"],
+            "ingress": [{"from": list(DB_PEERS)}],
+        },
+        "bare": {"policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {}}]}]},
+    }
+    assert db_ingress_problems(policies) == ["bare: peer {'podSelector': {}} is not a db client"]
 
 
 def selects(selector: dict, labels: dict) -> bool:
