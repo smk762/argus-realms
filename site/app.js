@@ -285,6 +285,7 @@
       await ready(area);
     } catch (e) {
       console.warn(e);
+      if (area.id !== id) return; // a stale area's failure must not wipe the one chosen since
       for (const id of layers) { map.removeLayer(id); map.removeSource(id); }
       layers = [];
       map.fitBounds(area.frame, { padding: padding() });
