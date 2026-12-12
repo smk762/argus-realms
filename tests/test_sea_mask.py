@@ -29,3 +29,53 @@ def test_a_tile_url_from_the_tilejson_must_be_https(sea_mask, monkeypatch, url):
     with pytest.raises(ValueError, match="non-https"):
         sea_mask.fetch(url)
     assert not opened
+
+
+def test_a_tile_response_over_the_cap_is_refused(sea_mask, monkeypatch):
+    """A body that fills the capped read is refused; a short body is returned whole.
+
+    The oversized reply is whatever read(n) was asked for, so this does not depend on the cap's name or
+    value: an uncapped r.read() just returns the body and does not raise.
+    """
+    monkeypatch.setattr(sea_mask, "CACHE", None)
+    monkeypatch.setattr(sea_mask.time, "sleep", lambda *_a, **_k: None)
+    calls: list[int] = []
+
+    class Body:
+        def __init__(self, payload: bytes | None = None):
+            self.payload = payload
+            self.pos = 0
+
+        def read(self, n: int = -1) -> bytes:
+            calls.append(n)
+            if self.payload is None:
+                # No size, or a negative one, is an unbounded read: hand back a modest body the old code keeps.
+                if n is None or n < 0:
+                    return b"uncapped-body"
+                return b"x" * n
+            if n is None or n < 0:
+                n = len(self.payload) - self.pos
+            chunk = self.payload[self.pos : self.pos + n]
+            self.pos += len(chunk)
+            return chunk
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    bodies = [Body()]
+
+    def urlopen(req, timeout=30):
+        return bodies.pop(0)
+
+    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    url = "https://tiles.example/planet/0/0/0.pbf"
+    with pytest.raises(ValueError, match="exceeds"):
+        sea_mask.fetch(url)
+    # The cap has to be applied on the read itself, not after the whole body is already in memory.
+    assert calls and isinstance(calls[0], int) and calls[0] >= 0
+
+    bodies.append(Body(b"ok-tile"))
+    assert sea_mask.fetch(url) == b"ok-tile"
