@@ -205,7 +205,8 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
     so every policy that selects the database pods counts, not only `realms-db-ingress`; and a rule with an empty or
     missing `from` admits every source."""
     problems = []
-    if policies.get("realms-db-ingress", {}).get("podSelector", {}).get("matchLabels") != DB_POD:
+    ingress = policies.get("realms-db-ingress")
+    if ingress is None or not selects(ingress["podSelector"], DB_POD):
         problems.append("realms-db-ingress does not select the realms-db pods")
     sources = []
     for name, p in policies.items():
@@ -441,3 +442,15 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
     with pytest.raises(SystemExit, match="non-https"):
         k8s.install_cnpg()
     assert not opened
+
+
+def test_the_postgres_check_accepts_any_selector_that_selects_the_db_pods():
+    policies = by_name(of("NetworkPolicy"))
+    by_expr = copy.deepcopy(policies)
+    by_expr["realms-db-ingress"]["podSelector"] = {
+        "matchExpressions": [{"key": "cnpg.io/cluster", "operator": "In", "values": ["realms-db"]}]
+    }
+    assert db_ingress_problems(by_expr) == []
+    other = copy.deepcopy(policies)
+    other["realms-db-ingress"]["podSelector"] = {"matchLabels": {"cnpg.io/cluster": "other"}}
+    assert "realms-db-ingress does not select the realms-db pods" in db_ingress_problems(other)
