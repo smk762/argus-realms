@@ -63,6 +63,7 @@ def bake_summary(jobs: list[dict]) -> dict:
     builds = {
         (g.get("version"), g.get("commit"))
         for g in ((b.get("generator") or j.get("generator") or {}) for j, b in baked)
+        if g.get("version") is not None or g.get("commit") is not None
     }
     keys = {src.get("key") for j in jobs for src in (j.get("sources") or [])}
     commands = [c for c, used in (("dem", "copernicus-glo30" in keys), ("osm", "openstreetmap" in keys)) if used]
