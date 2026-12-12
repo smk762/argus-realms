@@ -69,6 +69,18 @@ def test_manifest_lists_each_styles_layers_coast_first():
     assert m["bounds"] == [112.0, -43.0, 153.0, -8.0]
 
 
+def test_chunk_zoom_is_the_finest_layer_not_the_coast():
+    m = build_manifest(
+        "aus",
+        {
+            ("coast", "tolkien"): sidecar("1,2,3,4", cz=8),
+            ("inland", "tolkien"): sidecar("1,2,3,4", cz=12),
+        },
+        {},
+    )
+    assert m["chunk_zoom"] == 12
+
+
 def test_inland_alone_takes_its_own_chunk_zoom():
     m = build_manifest("aus", {("inland", "tolkien"): sidecar([1, 2, 3, 4], maxz=11, cz=9)}, {})
     assert m["chunk_zoom"] == 9

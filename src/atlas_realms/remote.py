@@ -72,7 +72,6 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
     for name, entry in styles.items():
         entry["bake"] = bake_summary(jobs.get(name, []))
     layers = [ly for s in styles.values() for ly in s["layers"]]
-    coast = [ly for ly in layers if ly["layer"] == LAYERS[0]] or layers
     return {
         "area": area,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -80,7 +79,7 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
         "minzoom": min(ly["minzoom"] for ly in layers),
         "maxzoom": max(ly["maxzoom"] for ly in layers),
         # Place-name tiers come in relative to this: the finest layer's chunk zoom.
-        "chunk_zoom": max(ly["chunk_zoom"] for ly in coast),
+        "chunk_zoom": max(ly["chunk_zoom"] for ly in layers),
         "bounds": _union([ly["bounds"] for ly in layers]),
     }
 
