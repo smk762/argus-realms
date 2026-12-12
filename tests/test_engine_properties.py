@@ -9,6 +9,7 @@ state the next tick can run on. `check_tick` is shared with the solo session mod
 
 import copy
 import math
+from fractions import Fraction
 
 import h3
 from hypothesis import example, given
@@ -16,7 +17,7 @@ from hypothesis import strategies as st
 
 from atlas_realms.rules.classes import CLASSES
 from atlas_realms.rules.tunables import DEFAULT, Tunables
-from atlas_realms.tick.engine import MODES, SERVICES, TickOutput, garrison_max, run_tick
+from atlas_realms.tick.engine import MODES, SERVICES, TickOutput, garrison_max, over_price, run_tick
 from atlas_realms.tick.world import Contract, Hex, Order, Unit, User, World
 
 CENTRE = h3.latlng_to_cell(-41.2865, 174.7762, DEFAULT.h3_resolution)
@@ -345,3 +346,51 @@ def test_a_tick_is_a_function_of_its_inputs(world, t, data):
     b = run_tick(copy.deepcopy(world), copy.deepcopy(orders), b"property-secret", t, beacon)
     assert a.world == b.world and a.battles == b.battles and a.ledger == b.ledger
     assert a.bake_requests == b.bake_requests and a.order_results == b.order_results
+
+
+# -- the confirmed price -------------------------------------------------------------------------------------------
+
+any_price = st.one_of(
+    st.integers(0, 200_000),
+    st.integers(2**52 - 4, 2**54),  # where a float stops holding every whole number
+    st.integers(),
+    st.sampled_from([10**400, int(1.2e308), int(1.7e308)]),  # an absurd `offer`: at and past what a float holds
+)
+
+
+@st.composite
+def priced(draw) -> tuple[int, int | float]:
+    """A price in milli-coins and a confirmed price in coins: often within a milli-coin or two of each other."""
+    price = draw(any_price)
+    near = st.sampled_from([-1500, -1000, -2, -1, -0.5, 0, 0.5, 1, 2, 1000]).map(lambda d: (price + d) / 1000)
+    whole = st.integers(-2, 2).map(lambda d: price // 1000 + d)
+    limits = [whole, st.integers(), st.floats(allow_nan=False, allow_infinity=False), st.sampled_from([1e305, 1.5e305])]
+    if abs(price) < 10**300:  # a price a float holds
+        limits.append(near)
+    return price, draw(st.one_of(limits))
+
+
+@given(priced())
+@example((12_400, 12.4))
+@example((12_340, 12.3))
+@example((int(1.2e308), 1e305))  # a limit whose double is past any float: once taken for no limit at all
+def test_the_confirmed_price_check_is_exact_for_a_price_of_any_size(case):
+    """`over_price` refuses exactly when the price is more than half a milli-coin over the limit, where the limit is
+    the confirmed coins times 1000 as a float computes it (so 12.4 covers 12400). Checked in exact fractions."""
+    price, max_price = case
+    limit = max_price * 1000
+    if isinstance(limit, float) and math.isinf(limit):
+        over = limit < 0  # a finite limit so large that its milli-coins are not: no price is over it
+    else:
+        over = Fraction(price) - Fraction(1, 2) > Fraction(limit)
+    answer = over_price(price, max_price)
+    assert (answer is not None) == over
+    assert answer is None or answer.startswith("price changed: now ")
+    if abs(price) <= 2**52:  # where the float comparison this replaced was exact, it gave the same answer
+        assert over == (price - 0.5 > limit)
+
+
+@given(price=any_price, junk=st.booleans() | st.sampled_from([math.nan, math.inf, -math.inf]) | st.text(max_size=5))
+def test_a_confirmed_price_that_is_no_number_is_refused_and_none_is_no_limit(price, junk):
+    assert over_price(price, junk) == "bad max_price"
+    assert over_price(price, None) is None

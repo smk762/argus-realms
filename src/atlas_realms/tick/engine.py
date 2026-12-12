@@ -960,7 +960,12 @@ def over_price(price: int, max_price) -> str | None:
     # Half a milli-coin for the float's own rounding (12.4 * 1000 may be 12399.999...), with both sides doubled so the
     # price stays an int. Python compares int and float exactly, so an int too big for a float, the limit or the
     # price (an absurd `offer`), is simply a high number, not an OverflowError.
-    if 2 * price - 1 > 2 * (max_price * 1000):
+    limit = max_price * 1000
+    # A float of 2**53 or more is a whole number, so the half decides nothing there, and doubling it could reach
+    # infinity, which no price is over.
+    big = isinstance(limit, float) and abs(limit) >= 2**53
+    over = price > limit if big else 2 * price - 1 > 2 * limit
+    if over:
         try:
             shown = f"{coins_shown(price):.1f}"
         except OverflowError:
