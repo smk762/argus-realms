@@ -19,8 +19,19 @@ def step_actions(workflow: dict) -> list[str]:
     ]
 
 
+def workflow_files(root: Path) -> list[Path]:
+    """Every workflow GitHub runs: both the `.yml` and `.yaml` extensions."""
+    return sorted([*root.glob("*.yml"), *root.glob("*.yaml")])
+
+
+def test_workflow_files_include_the_yaml_extension(tmp_path):
+    (tmp_path / "a.yml").write_text("jobs: {}\n")
+    (tmp_path / "b.yaml").write_text("jobs: {}\n")
+    assert [f.name for f in workflow_files(tmp_path)] == ["a.yml", "b.yaml"]
+
+
 def test_every_step_action_is_pinned_to_a_commit_sha():
-    files = sorted(WORKFLOWS.glob("*.yml"))
+    files = workflow_files(WORKFLOWS)
     assert files
     floating = [
         f"{f.name}: {uses}"
