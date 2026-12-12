@@ -2,10 +2,12 @@
 runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
 import copy
+import posixpath
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 import yaml
@@ -285,13 +287,35 @@ def liveness_problems(probe: dict | None) -> list[str]:
     /health by any route (httpGet, an exec'd curl, anything that names it)."""
     if not probe:
         return ["no livenessProbe"]
-    return ["the livenessProbe reaches /health"] if "/health" in yaml.safe_dump(probe) else []
+    return ["the livenessProbe reaches /health"] if any("/health" in _spelled(t) for t in _texts(probe)) else []
+
+
+def _texts(node) -> list[str]:
+    """Every string in a probe, and each list of strings joined (an exec command is one string to the shell)."""
+    if isinstance(node, dict):
+        return [t for v in node.values() for t in _texts(v)]
+    if isinstance(node, list):
+        parts = [t for v in node for t in _texts(v)]
+        return parts + [" ".join(str(v) for v in node)]
+    return [str(node)]
+
+
+def _spelled(text: str) -> str:
+    """The text as a server would route it: percent-decoded to a fixed point, lower-cased, slashes and dot-segments
+    collapsed."""
+    while (decoded := unquote(text)) != text:
+        text = decoded
+    return posixpath.normpath(text.lower())
 
 
 def test_the_liveness_check_catches_health_by_any_probe():
     assert liveness_problems(None) == ["no livenessProbe"]
     assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
     for probe in ({"httpGet": {"path": "/health", "port": 8000}},
+                  {"httpGet": {"path": "/%68ealth", "port": 8000}},
+                  {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
+                  {"httpGet": {"path": "/Health", "port": 8000}},
+                  {"httpGet": {"path": "//x/../health", "port": 8000}},
                   {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
