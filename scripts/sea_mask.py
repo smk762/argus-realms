@@ -25,6 +25,7 @@ import json
 import math
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -80,7 +81,10 @@ def _fetch(url: str) -> bytes:
                 if len(data) > MAX_TILE_BYTES:
                     raise ValueError(f"tile response exceeds {MAX_TILE_BYTES} bytes: {url!r}")
                 return data
-        except OSError:
+        except OSError as err:
+            # HTTPError is an OSError. A 4xx other than 408/429 will not succeed on retry.
+            if isinstance(err, urllib.error.HTTPError) and 400 <= err.code < 500 and err.code not in (408, 429):
+                raise
             if attempt == 3:
                 raise
             time.sleep(2**attempt)
