@@ -22,7 +22,8 @@ def sea_mask(monkeypatch):
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.com/0/0/0.pbf", "http://example.com/0/0/0.pbf"])
-def test_a_tile_url_from_the_tilejson_must_be_https(sea_mask, monkeypatch, url):
+def test_fetch_refuses_a_non_https_url(sea_mask, monkeypatch, url):
+    # Calls fetch() directly; the TileJSON-to-fetch wiring in main() is not exercised here.
     opened = []
     monkeypatch.setattr(sea_mask.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
     monkeypatch.setattr(sea_mask, "CACHE", None)
