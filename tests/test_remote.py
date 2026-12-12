@@ -77,6 +77,18 @@ def test_without_a_hash_two_publishes_in_one_minute_get_different_versions():
     assert version("2026-12-08T18:34:15+00:00") != version("2026-12-08T18:34:52+00:00")
 
 
+def test_chunk_zoom_is_the_finest_layer_not_the_coast():
+    m = build_manifest(
+        "aus",
+        {
+            ("coast", "tolkien"): sidecar("1,2,3,4", cz=8),
+            ("inland", "tolkien"): sidecar("1,2,3,4", cz=12),
+        },
+        {},
+    )
+    assert m["chunk_zoom"] == 12
+
+
 def test_inland_alone_takes_its_own_chunk_zoom():
     m = build_manifest("aus", {("inland", "tolkien"): sidecar([1, 2, 3, 4], maxz=11, cz=9)}, {})
     assert m["chunk_zoom"] == 9
