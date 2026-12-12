@@ -130,3 +130,22 @@ def test_fetch_opens_only_http_and_https_relays(monkeypatch, relay):
     with pytest.raises(ValueError, match="non-http"):
         tb.fetch(ROUND, relay)
     assert not opened
+
+
+def test_fetch_never_reads_an_unbounded_body(monkeypatch):
+    import io
+    import json
+
+    reads = []
+    good = json.dumps({"round": ROUND, "signature": SIGNATURE.hex(), "randomness": RANDOMNESS}).encode()
+
+    class Resp(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    # A relay that answers with far more than any beacon reply needs, valid JSON at the front.
+    huge = good + b" " * (4 << 20)
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout: Resp(huge))
+    assert tb.fetch(ROUND, "https://relay") is None
+    assert reads and all(0 < size <= (1 << 20) + 1 for size in reads)
