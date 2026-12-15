@@ -12,6 +12,10 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     env:
       # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
       # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
@@ -23,8 +27,11 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv venv --python "$PYTHON" && uv pip install -e ".[server,dev]"
+        env:
+          PYTHON: ${{ matrix.python }}
       - run: make lint
+        if: matrix.python == '3.12'
       - run: make test
 
   # The static demo's page checks, without the painted tiles (they are baked on a GPU host and are not in git):
@@ -84,6 +91,10 @@ jobs:
   # Schema and tick tests against Postgres 16 + PostGIS + h3-pg, built from db/Dockerfile.
   db:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     env:
       # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
       # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
@@ -95,7 +106,9 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv venv --python "$PYTHON" && uv pip install -e ".[server,dev]"
+        env:
+          PYTHON: ${{ matrix.python }}
       - run: make db-up
       - run: make test-db
 
