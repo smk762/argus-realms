@@ -388,8 +388,13 @@ def test_links_to_a_docs_title_and_its_namesakes_land_as_on_github(atlas: Path, 
     monkeypatch.setattr(ad, "DOCS", docs)
     record = {"atlas": {"commit": COMMIT}, "files": {"docs/g.md": {"as": "g.md"}}}
     html = ad.render(record, vendor).html
-    again = re.search(r'<h3 id="([^"]+)">Guide</h3>', html).group(1)
-    assert 'href="#g"' in html and f'href="#{again}"' in html, html
+    # GitHub's later "Guide" is #guide-1. On this page the title carries the doc id, and every other heading is
+    # `<doc>-<github-anchor>`, so the namesake is #g-guide-1. Check those tags themselves: a bare href substring can
+    # match the H1 id or other markup, and tying the h3 id to whatever href is present passes if both are wrong.
+    assert '<h2 id="g">Guide</h2>' in html, html
+    assert '<h3 id="g-guide-1">Guide</h3>' in html, html
+    assert '<a href="#g">top</a>' in html, html  # rewritten from #guide
+    assert '<a href="#g-guide-1">again</a>' in html, html  # rewritten from #guide-1
 
 
 def test_a_setext_title_is_not_doubled(atlas: Path, vendor: Path) -> None:
