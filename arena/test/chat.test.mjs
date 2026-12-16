@@ -326,6 +326,15 @@ test("every model call stays within a budget the player's key can afford", async
   const model = new ScriptedModel([{ text: "Hello." }]);
   await rt.runner.runAgent(ctx(model, async () => true), network.findFrontMan(), "hi", null, []);
   const sent = model.calls[0];
-  const chars = sent.messages[0].content.length + JSON.stringify(sent.tools).length;
+  const chars = promptChars(sent);
   assert.ok(chars <= 20000, `each model call sends ${chars} characters of prompt and tools`);
 });
+
+function promptChars(sent) {
+  const messages = (sent.messages || []).reduce((n, m) => {
+    const content = m && m.content;
+    const text = typeof content === "string" ? content : JSON.stringify(content ?? "");
+    return n + text.length;
+  }, 0);
+  return messages + JSON.stringify(sent.tools ?? []).length;
+}

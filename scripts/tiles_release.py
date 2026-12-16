@@ -115,6 +115,8 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
         try:
             with urllib.request.urlopen(url, timeout=60) as res, part.open("wb") as f:
                 shutil.copyfileobj(res, f)
+            if not _matches(part, record):
+                sys.exit(f"{part.name} does not match {lock.name} (not cached)")
             part.replace(archive)
         finally:
             part.unlink(missing_ok=True)

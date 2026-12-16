@@ -1,0 +1,67 @@
+"""A looping tick worker survives one failed attempt. One tick still raises."""
+
+import sys
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from atlas_realms.tick import runner
+
+
+class _Conn:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _argv(tmp_path: Path, *extra: str) -> list[str]:
+    return ["runner", "--no-migrate", "--heartbeat", str(tmp_path / "heartbeat"), *extra]
+
+
+def test_a_loop_keeps_ticking_after_an_engine_error_and_reconnects_when_the_database_drops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    conns: list[_Conn] = []
+
+    def connect(dsn: str | None = None) -> _Conn:
+        conn = _Conn()
+        conns.append(conn)
+        return conn
+
+    seen: list[_Conn] = []
+
+    def run_once(conn: _Conn, **_kw: object) -> None:
+        seen.append(conn)
+        if len(seen) == 1:
+            raise RuntimeError("engine")
+        if len(seen) == 2:
+            raise psycopg.OperationalError("server closed the connection")
+        raise SystemExit("ticked")
+
+    monkeypatch.setattr(runner, "connect", connect)
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path, "--loop"))
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert (tmp_path / "heartbeat").exists()
+    assert seen[0] is seen[1]  # an engine error keeps the connection
+    assert seen[2] is not seen[1]  # a dropped database is replaced
+    assert conns[0].closed and len(conns) == 2
+
+
+def test_one_tick_still_raises_and_the_heartbeat_is_still_touched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def run_once(_conn: _Conn, **_kw: object) -> None:
+        raise RuntimeError("engine")
+
+    monkeypatch.setattr(runner, "connect", lambda dsn=None: _Conn())
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path))
+    with pytest.raises(RuntimeError, match="engine"):
+        runner.main()
+    assert (tmp_path / "heartbeat").exists()

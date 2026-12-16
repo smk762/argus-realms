@@ -101,6 +101,41 @@ def test_an_interrupted_download_leaves_nothing_in_the_cache(tmp_path, monkeypat
     assert [p.name for p in cache.iterdir()] == [archive.name]
 
 
+def test_a_bad_download_never_takes_the_cache_name(tmp_path, monkeypatch):
+    archive, _, lock = _packed(tmp_path)
+    cache = tmp_path / "cache"
+
+    class Body:
+        def __init__(self) -> None:
+            self.left = b"not-the-archive"
+
+        def read(self, n: int = -1) -> bytes:
+            if n < 0 or n > len(self.left):
+                n = len(self.left)
+            chunk, self.left = self.left[:n], self.left[n:]
+            return chunk
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(tr.urllib.request, "urlopen", lambda *_a, **_k: Body())
+    promoted: list[str] = []
+    real = Path.replace
+
+    def spy(self: Path, target: Path) -> Path:
+        promoted.append(Path(target).name)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", spy)
+    with pytest.raises(SystemExit, match="does not match"):
+        tr.fetch(AREAS, tmp_path / "restored", lock, cache)
+    assert promoted == []
+    assert list(cache.glob("*")) == []
+
+
 def test_a_download_opens_only_http_and_https(tmp_path, monkeypatch):
     _, _, lock = _packed(tmp_path)
     opened = []

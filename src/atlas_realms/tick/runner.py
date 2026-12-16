@@ -84,6 +84,59 @@ def run_once(
     return report
 
 
+def _connection_lost(conn: psycopg.Connection, exc: BaseException) -> bool:
+    """True when `conn` cannot run another tick (a restart, a dropped connection, a closed handle)."""
+    if isinstance(exc, psycopg.OperationalError | psycopg.InterfaceError):
+        return True
+    return bool(getattr(conn, "closed", True))
+
+
+def serve(
+    connect_db: Callable[[], psycopg.Connection],
+    *,
+    loop: bool,
+    heartbeat: Path | None = None,
+    migrate_first: bool = True,
+    period: float = DEFAULT.tick_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+    run: Callable[[psycopg.Connection], TickReport | None] = run_once,
+) -> None:
+    """Tick once, or forever when `loop` is set.
+
+    One failed attempt does not end a looping worker: the error is logged, a dead connection is replaced, and the
+    next boundary tries again. The heartbeat is touched after every attempt, including a failed one, so a liveness
+    probe still sees a worker that is retrying. A single tick (no `loop`) still raises, for cron.
+    """
+    conn = connect_db()
+    try:
+        if migrate_first:
+            migrate(conn)
+        while True:
+            try:
+                run(conn)
+            except Exception as exc:
+                log.exception("tick_failed")
+                if not loop:
+                    raise
+                if _connection_lost(conn, exc):
+                    try:
+                        conn.close()
+                    except Exception:
+                        log.warning("tick_close_failed")
+                    conn = connect_db()
+            finally:
+                if heartbeat is not None:
+                    heartbeat.touch()
+            if not loop:
+                return
+            sleep(period - time.time() % period)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            log.warning("tick_close_failed")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Run game ticks")
     p.add_argument("--loop", action="store_true", help="Keep ticking on every tick_seconds boundary")
@@ -93,17 +146,15 @@ def main() -> None:
     a = p.parse_args()
     if a.region:
         structlog.contextvars.bind_contextvars(region=a.region)
-    with connect(region_dsn(a.region) if a.region else None) as conn:
-        if not a.no_migrate:
-            migrate(conn)
-        while True:
-            run_once(conn)
-            if a.heartbeat:
-                a.heartbeat.touch()
-            if not a.loop:
-                return
-            period = DEFAULT.tick_seconds
-            time.sleep(period - time.time() % period)
+    dsn = region_dsn(a.region) if a.region else None
+    serve(
+        lambda: connect(dsn),
+        loop=a.loop,
+        heartbeat=a.heartbeat,
+        migrate_first=not a.no_migrate,
+        sleep=time.sleep,
+        run=run_once,
+    )
 
 
 if __name__ == "__main__":
