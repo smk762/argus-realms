@@ -27,7 +27,7 @@ from pathlib import Path
 
 from atlas_realms.tiles import bake_summary
 
-LAYERS = ("coast", "inland")  # drawn bottom-up: coast on top where they overlap
+LAYERS = ("coast", "inland")  # top first: the page (site/app.js, addStyle) puts each under the one before
 
 
 def _rclone(*args: str) -> subprocess.CompletedProcess:
@@ -65,8 +65,9 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
                 "chunk_zoom": sc["chunk_min_zoom"],
                 "bounds": _bounds(sc["bounds"]),
                 "chunks": len(sc.get("chunks") or []),
-                # The archive's own hash: it changes with every re-published mosaic, so it busts the edge cache.
-                "version": (sc.get("sha256") or sc["created_at"])[:16],
+                # The archive's own hash: it changes with every re-published mosaic, so it busts the edge cache. Without
+                # one, the whole timestamp: cut to 16 characters it would lose the seconds.
+                "version": (sc.get("sha256") or "")[:16] or sc["created_at"],
             }
         )
     for name, entry in styles.items():

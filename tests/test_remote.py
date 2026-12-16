@@ -69,6 +69,14 @@ def test_manifest_lists_each_styles_layers_coast_first():
     assert m["bounds"] == [112.0, -43.0, 153.0, -8.0]
 
 
+def test_without_a_hash_two_publishes_in_one_minute_get_different_versions():
+    def version(created_at):
+        sc = {**sidecar("1,2,3,4", sha=None), "created_at": created_at}
+        return build_manifest("aus", {("coast", "tolkien"): sc}, {})["styles"][0]["layers"][0]["version"]
+
+    assert version("2026-12-08T18:34:15+00:00") != version("2026-12-08T18:34:52+00:00")
+
+
 def test_inland_alone_takes_its_own_chunk_zoom():
     m = build_manifest("aus", {("inland", "tolkien"): sidecar([1, 2, 3, 4], maxz=11, cz=9)}, {})
     assert m["chunk_zoom"] == 9
