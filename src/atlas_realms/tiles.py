@@ -61,8 +61,9 @@ def bake_summary(jobs: list[dict]) -> dict:
     params = [b.get("params") or {} for b in bakes]
     seeds = [s for p in params if isinstance(s := p.get("seed"), int) and not isinstance(s, bool)]  # True is an int
     builds = {
-        (g.get("version"), g.get("commit"))
+        pair
         for g in ((b.get("generator") or j.get("generator") or {}) for j, b in baked)
+        if (pair := (g.get("version"), g.get("commit"))) != (None, None)
     }
     keys = {src.get("key") for j in jobs for src in (j.get("sources") or [])}
     commands = [c for c, used in (("dem", "copernicus-glo30" in keys), ("osm", "openstreetmap" in keys)) if used]

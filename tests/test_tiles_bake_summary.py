@@ -13,6 +13,15 @@ def test_a_job_without_a_bake_does_not_pair_the_next_bake_with_the_wrong_generat
     assert s["atlas"] == [{"version": "0.4.1", "commit": "b"}]
 
 
+def test_a_bake_without_a_generator_is_not_a_phantom_atlas_build():
+    missing = [{"chunk": {"z": 10, "x": 1, "y": 1}, "bake": {"params": {}}}]
+    mixed = missing + [
+        {"chunk": {"z": 10, "x": 2, "y": 1}, "bake": {"params": {}}, "generator": {"version": "0.4.1", "commit": "b"}}
+    ]
+    assert bake_summary(missing)["atlas"] == []
+    assert bake_summary(mixed)["atlas"] == [{"version": "0.4.1", "commit": "b"}]
+
+
 def test_a_bool_seed_is_not_a_seed():
     jobs = [
         {"chunk": {"z": 10, "x": x, "y": 1}, "bake": {"params": {"seed": seed}}} for x, seed in enumerate((True, 7, 9))
