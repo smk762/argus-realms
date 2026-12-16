@@ -115,7 +115,7 @@ jobs:
   suite-rules:
     # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@v1
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
 
   # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the
   # images built here and pinned by image id, CloudNativePG pinned by version and manifest sha256. The smoke test

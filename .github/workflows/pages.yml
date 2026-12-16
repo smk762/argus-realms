@@ -37,7 +37,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: check
           prod-from: tag
@@ -94,7 +94,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: atlas
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -107,7 +107,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: realms
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
