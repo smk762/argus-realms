@@ -36,6 +36,9 @@ from scipy import ndimage
 
 TILEJSON = "https://tiles.openfreemap.org/planet"
 EARTH = 2 * math.pi * 6378137.0  # metres around the equator, Web Mercator
+# One TileJSON or vector tile. A real OpenMapTiles tile is far smaller; the cap only stops a hostile or
+# misconfigured endpoint from being read until memory is exhausted.
+MAX_TILE_BYTES = 32 * 1024 * 1024
 
 
 CACHE: Path | None = None
@@ -73,7 +76,10 @@ def _fetch(url: str) -> bytes:
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
-                return r.read()
+                data = r.read(MAX_TILE_BYTES + 1)
+                if len(data) > MAX_TILE_BYTES:
+                    raise ValueError(f"tile response exceeds {MAX_TILE_BYTES} bytes: {url!r}")
+                return data
         except OSError:
             if attempt == 3:
                 raise
