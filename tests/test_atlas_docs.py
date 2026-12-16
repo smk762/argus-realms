@@ -328,7 +328,7 @@ def test_the_export_summarises_each_styles_bakes() -> None:
     assert s["commands"] == ["dem", "osm", "chunk", "labels"]
     assert s["atlas"] == [gen] and s["lora"] == []
     old = bake_summary([{**job(31, None), "sources": None}])  # a bake from before argus-atlas 0.4
-    assert old["atlas"] == [{"version": None, "commit": None}] and old["commands"] == ["chunk"]
+    assert old["atlas"] == [] and old["commands"] == ["chunk"]
 
 
 def test_the_record_refuses_a_doc_outside_the_allowlist_or_vendored_elsewhere(atlas: Path, vendor: Path) -> None:
