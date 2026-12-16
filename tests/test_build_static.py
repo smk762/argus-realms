@@ -67,13 +67,30 @@ EXTERNAL = re.compile(r"<(script|link)\b[^>]*?\b(?:src|href)=\"(https?:)?//[^\"]
 @pytest.mark.parametrize("page", PAGES)
 def test_every_off_origin_script_or_stylesheet_has_sri(page: str) -> None:
     """A script or stylesheet from a CDN is checked against its hash, so a changed copy there never runs."""
-    missing = []
-    for m in EXTERNAL.finditer((ROOT / page).read_text()):
-        tag = m.group(0)
-        loads = m.group(1) == "script" or re.search(r"\brel=\"(stylesheet|preload|modulepreload)\"", tag)
-        if loads and "integrity=" not in tag:
-            missing.append(tag)
+    text = (ROOT / page).read_text()
+    scan = getattr(bs, "off_origin_without_integrity", None)
+    if scan is None:
+        missing = []
+        for m in EXTERNAL.finditer(text):
+            tag = m.group(0)
+            loads = m.group(1) == "script" or re.search(r"\brel=\"(stylesheet|preload|modulepreload)\"", tag)
+            if loads and "integrity=" not in tag:
+                missing.append(tag)
+    else:
+        missing = scan(text)
     assert not missing, f"{page}: add integrity= (and crossorigin) to:\n" + "\n".join(missing)
+
+
+def test_a_single_quoted_or_bare_stylesheet_rel_is_not_skipped() -> None:
+    scan = getattr(bs, "off_origin_without_integrity", None)
+    assert scan is not None, "a single-quoted or bare stylesheet rel is skipped"
+    quoted = "<link rel='stylesheet' href='https://cdn.example/a.css'>"
+    bare = "<link rel=stylesheet href=https://cdn.example/a.css>"
+    checked = "<link rel='stylesheet' href='https://cdn.example/a.css' integrity='sha256-abc'>"
+    assert scan(quoted) == [quoted]
+    assert scan(bare) == [bare]
+    assert scan(checked) == []
+    assert scan("<link rel='preconnect' href='https://cdn.example'>") == []
 
 
 def test_a_remote_area_needs_no_export_and_its_tile_server_joins_connect_src(tmp_path: Path) -> None:
@@ -84,8 +101,17 @@ def test_a_remote_area_needs_no_export_and_its_tile_server_joins_connect_src(tmp
     bs.check_sync(tmp_path, record, [aus])  # no manifest under tmp_path, and not held to the docs' build
     entry = bs.remote_entry(aus, record, {"mosaic": "/docs/#x"})
     assert entry["remote"] == aus["remote"] and "styles" not in entry  # those come from its manifest at run time
-    csp = bs.security_headers("<p>ok</p>", tile_origins=(bs.origin(aus["remote"]),))
-    assert f"connect-src 'self' {bs.BASEMAP} {bs.REMOTE_TILES};" in csp
+    origin = bs.origin(aus["remote"])
+    csp = bs.security_headers("<p>ok</p>", tile_origins=(origin,))
+    assert f"connect-src 'self' {bs.BASEMAP} {origin};" in csp
+    assert "https://tiles.not-this-area.example" not in csp
+
+
+def test_connect_src_lists_only_the_tile_origins_it_was_given() -> None:
+    given = "https://tiles.example.test"
+    csp = bs.security_headers("<p>ok</p>", tile_origins=(given,))
+    assert f"connect-src 'self' {bs.BASEMAP} {given};" in csp
+    assert bs.REMOTE_TILES not in csp
 
 
 @pytest.mark.parametrize(

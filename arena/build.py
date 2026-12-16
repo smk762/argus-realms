@@ -183,18 +183,44 @@ def _wheels(lock: dict) -> list[dict]:
     return [pkgs[n] for n in sorted(seen)]
 
 
+class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is a new URL. Refuse one that leaves http(s), which the default handler would follow."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme not in ("http", "https"):
+            raise ValueError(f"refusing a non-http(s) URL: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_opener() -> urllib.request.OpenerDirector:
+    """Handlers for http and https only, so a redirect cannot switch to file:, ftp: or data: either."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _HttpOnlyRedirect(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def download(url: str) -> bytes:
     """The body at an https URL. urllib also opens file:, ftp: and data:, so anything else is refused."""
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"refusing a non-http(s) URL: {url!r}")
-    return urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - scheme checked above
+    with _http_opener().open(url, timeout=60) as resp:
+        return resp.read()
 
 
 def copy_pyodide(dest: Path) -> list[str]:
     if not PYODIDE.exists():
         sys.exit("arena/node_modules/pyodide is missing: run `npm ci` in arena/")
     version = json.loads((PYODIDE / "package.json").read_text())["version"]
-    dest.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=True)  # a failed fetch leaves the directory; the next run continues
     for f in PYODIDE_CORE:
         shutil.copy2(PYODIDE / f, dest / f)
     lock = json.loads((PYODIDE / "pyodide-lock.json").read_text())
@@ -251,6 +277,13 @@ def python_zip(dest: Path, regions: list[dict]) -> str:
         _add_tree(z, ROOT / "src" / "atlas_realms", "atlas_realms", ("__pycache__", "_version.py"))
         _add_tree(z, _package_dir("argus_atlas"), "argus_atlas", ATLAS_SKIP)
         _add_tree(z, _package_dir("structlog"), "structlog", ("__pycache__",))
+        # arena_bridge joins region paths with argus_cortex.fs. The package __init__ imports backends the browser
+        # doesn't carry, and fs.py is stdlib only, so the zip gets that module and a stub package.
+        fs = importlib.util.find_spec("argus_cortex.fs")
+        if fs is None or fs.origin is None:
+            sys.exit("argus_cortex.fs is not installed here: run `make install` and build with the project venv")
+        _put(z, "argus_cortex/__init__.py", b'"""Packed for the arena: fs.py only."""\n')
+        _put(z, "argus_cortex/fs.py", Path(fs.origin).read_bytes())
         _put(z, "arena_bridge.py", (HERE / "py" / "arena_bridge.py").read_bytes())
         _put(z, "parity_scenario.py", (HERE / "py" / "parity_scenario.py").read_bytes())
         index = []

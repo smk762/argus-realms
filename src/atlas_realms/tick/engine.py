@@ -526,8 +526,15 @@ class _Tick:
         start = p.get("start")
         if isinstance(start, int) and start > self.tick:
             c.start = start
-        # Bought off: the target of an active mercenary contract offers outbid_factor x its price.
-        broken = active is not None and active.covers(me) and price >= t.outbid_factor * active.price
+        # Bought off: a mercenary's target offers outbid_factor x its price, and the replacement starts now.
+        # A guard or a protection, or a hire dated in the future, queues and leaves the hunt running.
+        broken = (
+            kind == "merc"
+            and c.start <= self.tick
+            and active is not None
+            and active.covers(me)
+            and price >= t.outbid_factor * active.price
+        )
         if not self.charge(user_id, price, f"hire:{kind}"):
             return "not enough coins"
         c.price = price

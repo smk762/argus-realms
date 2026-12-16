@@ -17,6 +17,11 @@ let renaming = null;
 let popup = null, popupUser = null; // the open player card on the map
 const sentNames = new Map();
 
+function forgetSavedGame(err) {
+  // Only a missing session forgets the id. A blip or a 5xx keeps it, so the player can reload into the same game.
+  return String(err && err.message).startsWith("404");
+}
+
 async function api(path, body, keepalive = false) {
   const r = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive,
@@ -1466,7 +1471,7 @@ async function poll() {
     renderPanel(lastState);
     updatePlayer(lastState);
   } catch (e) {
-    if (String(e.message).startsWith("404")) { store.del("solo"); location.reload(); return; }
+    if (forgetSavedGame(e)) { store.del("solo"); location.reload(); return; }
     toast(`Connection: ${e.message}`);
   }
   setTimeout(poll, POLL_MS);
@@ -1737,7 +1742,13 @@ async function main() {
   wirePanel();
   const saved = store.get("solo");
   if (saved) {
-    try { await begin(saved); return; } catch { store.del("solo"); }
+    try {
+      await begin(saved);
+      return;
+    } catch (e) {
+      if (!forgetSavedGame(e)) throw e;
+      store.del("solo");
+    }
   }
   startDialog();
 }
