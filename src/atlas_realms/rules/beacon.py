@@ -5,8 +5,9 @@ the first drand round published after the tick has loaded its orders, which nobo
 included) can know beforehand. A battle's rolls need both: the secret (revealed the next day) and
 the round (public a few seconds after the tick).
 
-Pure: round arithmetic and the randomness check. `atlas_realms.tick.beacon` does the fetching. The
-signature is stored, so anyone can verify a round against `PUBLIC_KEY` with any drand client.
+Pure: round arithmetic, the randomness check, and the quicknet signature check.
+`atlas_realms.tick.beacon` does the fetching. A round is kept only when its signature verifies
+under `PUBLIC_KEY` for `SCHEME`; the hash check alone is not that, since the relay chooses both.
 """
 
 import hashlib
@@ -52,3 +53,43 @@ def round_after(ts: float) -> int:
 def matches(b: Beacon, randomness_hex: str) -> bool:
     """A relay's reply is consistent: its randomness is the hash of its signature."""
     return b.randomness.hex() == randomness_hex.lower()
+
+
+# quicknet hashes the signature's message to G1 with this RFC 9380 tag (basic BLS, not proof-of-possession).
+_DST = b"BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"
+_group_key = None
+
+
+def verified(b: Beacon) -> bool:
+    """Whether `b.signature` is the quicknet group's BLS signature of round `b.round`.
+
+    `SCHEME` signs sha256 of the round as eight big-endian bytes. The signature is a compressed
+    G1 point and `PUBLIC_KEY` a compressed G2 point, in the Zcash encoding py_ecc decompresses.
+    """
+    if SCHEME != "bls-unchained-g1-rfc9380" or b.round < 1 or len(b.signature) != 48:
+        return False
+    try:
+        return _quicknet_signature(b.round, b.signature)
+    except (TypeError, ValueError):
+        return False
+
+
+def _quicknet_signature(round_: int, signature: bytes) -> bool:
+    global _group_key
+    from py_ecc.bls.hash_to_curve import hash_to_G1
+    from py_ecc.bls.point_compression import decompress_G1, decompress_G2
+    from py_ecc.optimized_bls12_381 import G2, Z1, Z2, curve_order, multiply, pairing
+
+    if _group_key is None:
+        raw = bytes.fromhex(PUBLIC_KEY)
+        pk = decompress_G2((int.from_bytes(raw[:48], "big"), int.from_bytes(raw[48:], "big")))
+        if pk == Z2 or multiply(pk, curve_order) != Z2:
+            raise ValueError("public key is not in the subgroup")
+        _group_key = pk
+    sig = decompress_G1(int.from_bytes(signature, "big"))
+    if sig == Z1 or multiply(sig, curve_order) != Z1:
+        return False
+    message = hashlib.sha256(round_.to_bytes(8, "big")).digest()
+    hashed = hash_to_G1(message, _DST, hashlib.sha256)
+    # e(pk, H(round)) == e(g2, signature). py_ecc's pairing takes the G2 point first.
+    return pairing(_group_key, hashed) == pairing(G2, sig)

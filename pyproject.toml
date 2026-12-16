@@ -16,6 +16,8 @@ dependencies = [
     # argus_cortex.hashing.sha256_hex (scripts/atlas_docs.py).
     "argus-cortex>=0.14,<0.15",
     "h3>=4.1",
+    # Quicknet BLS (rules.beacon.verified). Hash-to-G1 and the Zcash point encoding landed in 8.
+    "py_ecc>=8,<9",
     "psycopg[binary]>=3.2",
     "pydantic>=2.7",
     "structlog>=24.0",
