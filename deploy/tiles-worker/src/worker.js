@@ -20,6 +20,17 @@ const FILE_TTL = 300; // the manifest says which archives exist and their versio
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS" };
 
+/** Edge-cache URL: the path, plus `v` when the page sent an archive version. Any other query is ignored, so a
+ * client cannot miss the cache (and force an R2 read) by adding one. */
+export function cacheUrl(url) {
+  const u = new URL(url);
+  const v = u.searchParams.get("v");
+  u.search = "";
+  u.hash = "";
+  if (v !== null) u.searchParams.set("v", v);
+  return u.toString();
+}
+
 /** Parse a request path: what it asks for, or null for anything else (a 404 that never touches R2). */
 export function route(path) {
   let m = TILE.exec(path);
@@ -111,7 +122,7 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Max-Age": "86400" } });
     if (req.method !== "GET" && req.method !== "HEAD") return reply("method not allowed\n", 405, "text/plain", 0);
     const edge = caches.default;
-    const key = new Request(req.url, { method: "GET" });
+    const key = new Request(cacheUrl(req.url), { method: "GET" });
     const hit = await edge.match(key);
     if (hit) return req.method === "HEAD" ? new Response(null, hit) : hit;
     const res = await serve(req, env);

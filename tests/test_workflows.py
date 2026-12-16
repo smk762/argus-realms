@@ -40,3 +40,9 @@ def test_every_step_action_is_pinned_to_a_commit_sha():
         if not PINNED.match(uses)
     ]
     assert not floating, "pin these to a full commit SHA (keep the tag as a comment):\n" + "\n".join(floating)
+
+
+def test_a_running_pages_deploy_is_not_cancelled():
+    """The two sites deploy in sequence. Cancelling between them leaves them on different tile sets."""
+    job = yaml.safe_load((WORKFLOWS / "pages.yml").read_text())["jobs"]["deploy"]
+    assert job["concurrency"]["cancel-in-progress"] is False
