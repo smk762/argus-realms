@@ -153,6 +153,38 @@ def _sha256(text: str) -> str:
 BEACON = "https://static.cloudflareinsights.com"
 
 
+_TAG = re.compile(r"<(script|link)\b[^>]*>", re.I | re.S)
+_ATTR = re.compile(r"""([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", re.I)
+_OFF_ORIGIN = re.compile(r"(https?:)?//")
+_LOADS = {"stylesheet", "preload", "modulepreload"}
+
+
+def _attrs(tag: str) -> dict[str, str]:
+    return {
+        m.group(1).lower(): next(g for g in m.group(2, 3, 4) if g is not None) for m in _ATTR.finditer(tag)
+    }
+
+
+def off_origin_without_integrity(html: str) -> list[str]:
+    """CDN script and stylesheet tags with no integrity attribute.
+
+    `rel` may be double-quoted, single-quoted or bare, and a tag split over lines still counts. A preload or
+    modulepreload of an off-origin URL is included; a preconnect is not.
+    """
+    missing = []
+    for m in _TAG.finditer(html):
+        tag = m.group(0)
+        attrs = _attrs(tag)
+        url = attrs.get("src") or attrs.get("href") or ""
+        if not _OFF_ORIGIN.match(url):
+            continue
+        rels = set(attrs.get("rel", "").lower().split())
+        loads = m.group(1).lower() == "script" or bool(rels & _LOADS)
+        if loads and "integrity" not in attrs:
+            missing.append(tag)
+    return missing
+
+
 def security_headers(html: str, *others: str, tile_origins: tuple[str, ...] = ()) -> str:
     """Response headers for every path: a CSP that hashes the pages' inline <style>s (index.html, then any other page
     such as the docs page, whose inlined vendored stylesheets hash the same), plus the companion headers.
