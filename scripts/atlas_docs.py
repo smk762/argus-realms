@@ -355,7 +355,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
         for i, tok in enumerate(tokens):
             if tok.type != "heading_open":
                 continue
-            title = tokens[i + 1].content
+            title = "".join(c.content for c in (tokens[i + 1].children or ()) if c.type in ("text", "code_inline"))
             level = int(tok.tag[1])
             if level == 1 and first:
                 anchor = doc.id  # the doc's own title names its section
@@ -376,7 +376,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
                 assigned.setdefault((doc.id, local), anchor)
                 taken.add(anchor)
                 if level == 2:
-                    heads.append((anchor, re.sub(r"`", "", title)))
+                    heads.append((anchor, title))
             first = False
             tok.attrSet("id", anchor)
             anchors.add(anchor)

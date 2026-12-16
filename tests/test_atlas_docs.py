@@ -397,6 +397,40 @@ def test_links_to_a_docs_title_and_its_namesakes_land_as_on_github(atlas: Path, 
     assert '<a href="#g-guide-1">again</a>' in html, html  # rewritten from #guide-1
 
 
+def test_heading_slugs_and_toc_use_rendered_text_not_raw_markdown(vendor: Path, monkeypatch) -> None:
+    """GitHub builds heading anchors from rendered text, stripping link targets, emphasis markers and entities."""
+    docs = [ad.Doc("g", "docs/g.md", "Guide"), ad.Doc("other", "docs/other.md", "Other")]
+    vendor.mkdir(parents=True, exist_ok=True)
+    (vendor / "g.md").write_text(
+        "# *The* [Guide](https://example.org)\n\n"
+        "[top](#the-guide) [jump](#chunks--tiles) [cli](#argus-atlas-cli)\n\n"
+        "## [Chunks](other.md) &amp; *tiles*\n\n"
+        "## `argus-atlas` **CLI**\n"
+    )
+    (vendor / "other.md").write_text("# Other\n\n[see](g.md#chunks--tiles)\n")
+    monkeypatch.setattr(ad, "DOCS", docs)
+    record = {
+        "atlas": {"commit": COMMIT, "version": "0.3.1"},
+        "files": {"docs/g.md": {"as": "g.md"}, "docs/other.md": {"as": "other.md"}},
+    }
+    rendered = ad.render(record, vendor)
+    assert "g-chunks--tiles" in rendered.anchors
+    assert "g-argus-atlas-cli" in rendered.anchors
+    assert 'href="#g"' in rendered.html
+    assert rendered.html.count('href="#g-chunks--tiles"') == 2
+    assert 'href="#g-argus-atlas-cli"' in rendered.html
+    linked = set(re.findall(r'href="#([^"]+)"', rendered.html))
+    assert linked <= rendered.anchors, linked - rendered.anchors
+    assert rendered.toc[0] == (
+        "g",
+        "Guide",
+        [("g-chunks--tiles", "Chunks & tiles"), ("g-argus-atlas-cli", "argus-atlas CLI")],
+    )
+    page_html = ad.page(record, rendered, "<nav>strip</nav>")
+    assert '<a href="#g-chunks--tiles">Chunks &amp; tiles</a>' in page_html
+    assert '<a href="#g-argus-atlas-cli">argus-atlas CLI</a>' in page_html
+
+
 def test_a_setext_title_is_not_doubled(atlas: Path, vendor: Path) -> None:
     (atlas / "docs/cli.md").write_text("CLI\n===\n\n## `argus-atlas dem`\n")
     _git(atlas, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "setext")
