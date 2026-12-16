@@ -9,9 +9,8 @@ TEST_DSN ?= postgresql://atlas:atlas@127.0.0.1:5433/postgres
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-install:  ## Create venv and install with test extras
-	$(UV) venv --python 3.12
-	$(UV) pip install -e ".[server,dev]"
+install:  ## Create the venv and install [server,dev] from uv.lock
+	$(UV) sync --locked --python 3.12 --extra server --extra dev
 
 lint:  ## Ruff check + format check
 	$(UV)x ruff@0.15.16 check src/ tests/ arena/
