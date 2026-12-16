@@ -261,9 +261,17 @@ test("the confirmation shows the engine's own prices, and refuses what can't be 
   assert.match((await actions.reviewDetails("buy_city", { hex: a.place })).refusal, /not for sale/);
   assert.match((await actions.reviewDetails("repair", { hex: a.place })).refusal, /not one of your cities/);
   assert.match((await actions.reviewDetails("hire", { bot: st.you, kind: "guard" })).refusal, /not a bot/);
-  globalThis.document = { URL: `${BASE}/` };
-  await assert.rejects(mount.review([{ action: "repair", origin: BASE, effect: "irreversible", arguments: { hex: a.place } }]),
-    /not one of your cities/);
+  // mount.review reads document.URL. Put back whatever was there so later tests don't see a document.
+  const previousDocument = globalThis.document;
+  const hadDocument = Object.hasOwn(globalThis, "document");
+  try {
+    globalThis.document = { URL: `${BASE}/` };
+    await assert.rejects(mount.review([{ action: "repair", origin: BASE, effect: "irreversible", arguments: { hex: a.place } }]),
+      /not one of your cities/);
+  } finally {
+    if (hadDocument) globalThis.document = previousDocument;
+    else delete globalThis.document;
+  }
 });
 
 test("a coin-spending order carries the price the player confirmed, and none goes without one", async () => {
