@@ -28,10 +28,18 @@ from pathlib import Path
 from atlas_realms.tiles import bake_summary
 
 LAYERS = ("coast", "inland")  # top first: the page (site/app.js, addStyle) puts each under the one before
+RCLONE_TIMEOUT = 600  # a stalled remote or a password prompt must not hang the publish
 
 
 def _rclone(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["rclone", *args], check=True, capture_output=True, text=True)
+    return subprocess.run(
+        ["rclone", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=RCLONE_TIMEOUT,
+        stdin=subprocess.DEVNULL,
+    )
 
 
 def _bounds(b) -> list[float]:
@@ -73,7 +81,6 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
     for name, entry in styles.items():
         entry["bake"] = bake_summary(jobs.get(name, []))
     layers = [ly for s in styles.values() for ly in s["layers"]]
-    coast = [ly for ly in layers if ly["layer"] == LAYERS[0]] or layers
     return {
         "area": area,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -81,21 +88,35 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
         "minzoom": min(ly["minzoom"] for ly in layers),
         "maxzoom": max(ly["maxzoom"] for ly in layers),
         # Place-name tiers come in relative to this: the finest layer's chunk zoom.
-        "chunk_zoom": max(ly["chunk_zoom"] for ly in coast),
+        "chunk_zoom": max(ly["chunk_zoom"] for ly in layers),
         "bounds": _union([ly["bounds"] for ly in layers]),
     }
 
 
 def merge_labels(collections: list[dict]) -> dict:
-    """One FeatureCollection from several: a name at the same point (to ~1 m) is kept once."""
+    """One FeatureCollection from several: a name at the same point (to ~1 m) is kept once.
+
+    Only Points are labels. A line, a polygon, or a feature with no coordinates is skipped, so one bad
+    geometry does not abort the merge. Missing or null properties are an empty dict.
+    """
     seen, features = set(), []
     for fc in collections:
         for f in fc.get("features") or []:
-            lon, lat = f["geometry"]["coordinates"][:2]
-            key = (f["properties"].get("name"), round(lon, 5), round(lat, 5))
+            geom = f.get("geometry") or {}
+            coords = geom.get("coordinates") if geom.get("type") == "Point" else None
+            if not isinstance(coords, list) or len(coords) < 2 or isinstance(coords[0], list | tuple):
+                continue
+            try:
+                lon, lat = float(coords[0]), float(coords[1])
+            except (TypeError, ValueError):
+                continue
+            props = f.get("properties") or {}
+            if not isinstance(props, dict):
+                props = {}
+            key = (props.get("name"), round(lon, 5), round(lat, 5))
             if key not in seen:
                 seen.add(key)
-                features.append(f)
+                features.append({**f, "properties": props})
     return {"type": "FeatureCollection", "features": features}
 
 
@@ -143,7 +164,7 @@ def main() -> None:
     a = p.parse_args()
     try:
         m = publish(a.area, a.remote, a.cache, a.dry_run)
-    except (subprocess.CalledProcessError, ValueError) as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
         sys.exit(f"{a.area}: {exc}" + (f"\n{exc.stderr}" if getattr(exc, "stderr", None) else ""))
     for s in m["styles"]:
         layers = ", ".join(f"{ly['layer']} {ly['chunks']}" for ly in s["layers"])

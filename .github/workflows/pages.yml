@@ -31,10 +31,11 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # On the job, so a skipped run never cancels a deploy.
+    # On the job, so a skipped run never takes the group. cancel-in-progress stays false: the atlas and
+    # realms deploys are two steps, and cancelling between them would leave the sites on different tile sets.
     concurrency:
       group: pages-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - id: plan
         uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0

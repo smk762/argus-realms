@@ -1,10 +1,13 @@
 """The arena's build-time tools (arena/build.py, sea_fog.py, tiles_webp.py) on small synthetic inputs."""
 
+import hashlib
 import json
 import os
 import statistics
 import sys
+import threading
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -99,6 +102,8 @@ def test_each_region_keeps_its_own_outline_in_the_zip(tmp_path):
         index = json.loads(z.read("data/regions.json"))["regions"]
         for r in index:
             assert json.loads(z.read(f"data/{r['outline']}")) == {"region": r["id"]}
+        assert b"backends" not in z.read("argus_cortex/__init__.py")
+        assert b"def safe_join" in z.read("argus_cortex/fs.py")
 
 
 def test_the_zip_name_depends_on_content_not_timestamps(tmp_path):
@@ -273,3 +278,51 @@ def test_zoom_continuity_compares_only_pixels_opaque_in_both(tmp_path, monkeypat
     assert (got["pixels"], got["mean_abs_rgb"], got["hist_hellinger"]) == (128 * 256, 0.0, 0.0)
     tile(0, 0, 0, PIL.new("RGBA", (256, 256), (20, 60, 120, 254)))
     assert zoom_continuity.compare(tmp_path, 0, 1) is None
+
+
+def test_copy_pyodide_can_be_rerun_into_the_same_directory(tmp_path, monkeypatch):
+    py = tmp_path / "pyodide"
+    py.mkdir()
+    (py / "package.json").write_text('{"version": "0.0.0"}')
+    for name in build.PYODIDE_CORE:
+        (py / name).write_bytes(b"core")
+    digest = hashlib.sha256(b"wheel").hexdigest()
+    packages = {name: {"file_name": f"{name}.whl", "sha256": digest, "depends": []} for name in build.PACKAGES}
+    (py / "pyodide-lock.json").write_text(json.dumps({"packages": packages}))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    for name in build.PACKAGES:
+        (cache / f"{name}.whl").write_bytes(b"wheel")
+    monkeypatch.setattr(build, "PYODIDE", py)
+    monkeypatch.setattr(build, "CACHE", cache)
+    dest = tmp_path / "out"
+    assert build.copy_pyodide(dest) == list(build.PACKAGES)
+    try:
+        again = build.copy_pyodide(dest)
+    except OSError as exc:
+        pytest.fail(f"copy_pyodide cannot be rerun: {exc}")
+    assert again == list(build.PACKAGES)
+
+
+def test_download_refuses_a_redirect_off_http():
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", "ftp://evil.example/a.whl")
+            self.end_headers()
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Redirect)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.handle_request)
+    thread.start()
+    try:
+        with pytest.raises(ValueError, match="non-http"):
+            build.download(f"http://127.0.0.1:{port}/a.whl")
+    finally:
+        server.server_close()
+        thread.join(timeout=5)
+    with pytest.raises(ValueError, match="non-http"):
+        build.download("file:///etc/passwd")

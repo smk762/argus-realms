@@ -1,8 +1,11 @@
 """The R2 area manifest (atlas_realms.remote): what the Atlas page reads for an area served by the tile Worker."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
-from atlas_realms.remote import build_manifest, merge_labels, parse_name
+from atlas_realms.remote import _rclone, build_manifest, merge_labels, parse_name
 
 
 def sidecar(bounds, minz=4, maxz=13, cz=11, n=2, sha="a" * 64):
@@ -77,6 +80,18 @@ def test_without_a_hash_two_publishes_in_one_minute_get_different_versions():
     assert version("2026-12-08T18:34:15+00:00") != version("2026-12-08T18:34:52+00:00")
 
 
+def test_chunk_zoom_is_the_finest_layer_not_the_coast():
+    m = build_manifest(
+        "aus",
+        {
+            ("coast", "tolkien"): sidecar("1,2,3,4", cz=8),
+            ("inland", "tolkien"): sidecar("1,2,3,4", cz=12),
+        },
+        {},
+    )
+    assert m["chunk_zoom"] == 12
+
+
 def test_inland_alone_takes_its_own_chunk_zoom():
     m = build_manifest("aus", {("inland", "tolkien"): sidecar([1, 2, 3, 4], maxz=11, cz=9)}, {})
     assert m["chunk_zoom"] == 9
@@ -105,3 +120,49 @@ def test_labels_merge_keeps_a_name_once():
         ]
     )
     assert [f["properties"]["name"] for f in merged["features"]] == ["Denham", "Exmouth"]
+
+
+def test_labels_merge_skips_a_non_point_and_reads_null_properties():
+    try:
+        merged = merge_labels(
+            [
+                {
+                    "features": [
+                        {"properties": None, "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}},
+                        {
+                            "properties": {"name": "Road"},
+                            "geometry": {"type": "LineString", "coordinates": [[1.0, 2.0], [3.0, 4.0]]},
+                        },
+                        {"properties": {"name": "Bay"}, "geometry": {"type": "Point", "coordinates": [5.0, 6.0, 0]}},
+                    ]
+                }
+            ]
+        )
+    except (AttributeError, TypeError, KeyError) as exc:
+        pytest.fail(f"labels merge breaks on a non-point or null properties: {exc}")
+    assert [(f["properties"].get("name"), f["geometry"]["type"]) for f in merged["features"]] == [
+        (None, "Point"),
+        ("Bay", "Point"),
+    ]
+
+
+def test_rclone_times_out_and_cannot_wait_on_a_prompt(monkeypatch):
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        if "timeout" not in kw:
+            raise AssertionError("rclone waits forever")
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr("atlas_realms.remote.subprocess.run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        _rclone("lsf", "remote:bucket")
+    assert seen["timeout"] == 600
+    assert seen["stdin"] is subprocess.DEVNULL
+
+
+def test_the_deploy_docs_record_the_version_query():
+    # docs/deploy.md section 9, not the ADR: an accepted ADR only changes its status.
+    text = Path(__file__).resolve().parents[1].joinpath("docs/deploy.md").read_text()
+    assert "?v=" in text and "cacheUrl" in text

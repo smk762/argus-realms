@@ -29,3 +29,12 @@ def test_the_chunk_geometry_comes_only_from_baked_jobs():
     s = bake_summary(jobs)
     assert s["chunks"] == 1
     assert s["chunk"] == {"zoom": [10], "size": [256], "margin": [4]}
+
+
+def test_a_bake_without_generator_info_is_not_a_phantom_build():
+    jobs = [
+        {"chunk": {"z": 10, "x": 1, "y": 1}, "bake": {"params": {}}},
+        {"chunk": {"z": 10, "x": 2, "y": 1}, "bake": {"params": {}}, "generator": {"version": "0.4.1", "commit": "b"}},
+    ]
+    assert bake_summary(jobs)["atlas"] == [{"version": "0.4.1", "commit": "b"}]
+    assert bake_summary(jobs[:1])["atlas"] == []

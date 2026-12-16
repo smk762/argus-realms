@@ -3,6 +3,7 @@
 import importlib
 import sys
 import types
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -80,3 +81,43 @@ def test_a_tile_response_over_the_cap_is_refused(sea_mask, monkeypatch):
 
     bodies.append(Body(b"ok-tile"))
     assert sea_mask.fetch(url) == b"ok-tile"
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://tiles.example/0/0/0.pbf", code, "no", None, None)
+
+
+@pytest.mark.parametrize("code", [400, 403, 404, 410])
+def test_permanent_http_errors_are_not_retried(sea_mask, monkeypatch, code):
+    calls = []
+
+    def urlopen(*_a, **_k):
+        calls.append(1)
+        raise _http_error(code)
+
+    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    sleeps = []
+    monkeypatch.setattr(sea_mask.time, "sleep", lambda seconds: sleeps.append(seconds))
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        sea_mask._fetch("https://tiles.example/0/0/0.pbf")
+    assert raised.value.code == code
+    assert calls == [1]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("code", [408, 429, 500, 503])
+def test_transient_http_errors_are_retried(sea_mask, monkeypatch, code):
+    calls = []
+
+    def urlopen(*_a, **_k):
+        calls.append(1)
+        raise _http_error(code)
+
+    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    sleeps = []
+    monkeypatch.setattr(sea_mask.time, "sleep", lambda seconds: sleeps.append(seconds))
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        sea_mask._fetch("https://tiles.example/0/0/0.pbf")
+    assert raised.value.code == code
+    assert len(calls) == 4
+    assert sleeps == [1, 2, 4]
