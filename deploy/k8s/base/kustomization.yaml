@@ -13,4 +13,5 @@ resources:
   - db.yaml
   - api.yaml
   - migrate.yaml
+  - beacon-proxy.yaml
   - networkpolicy.yaml

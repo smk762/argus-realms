@@ -117,6 +117,9 @@ spec:
                 secretKeyRef:
                   name: realms-db-app
                   key: password
+            # urllib sends the drand fetch through the proxy. The pod's NetworkPolicy allows nothing else public.
+            - name: HTTPS_PROXY
+              value: http://realms-beacon-proxy:8112
           # Touched after every tick attempt (60 s apart, each at most ~15 s waiting for drand). Five minutes without
           # one means the loop is stuck: restart it. The state is in the database, so a restart loses nothing.
           livenessProbe:
@@ -260,6 +263,9 @@ spec:
                 secretKeyRef:
                   name: realms-db-app
                   key: password
+            # urllib sends the drand fetch through the proxy. The pod's NetworkPolicy allows nothing else public.
+            - name: HTTPS_PROXY
+              value: http://realms-beacon-proxy:8112
           # Touched after every tick attempt (60 s apart, each at most ~15 s waiting for drand). Five minutes without
           # one means the loop is stuck: restart it. The state is in the database, so a restart loses nothing.
           livenessProbe:

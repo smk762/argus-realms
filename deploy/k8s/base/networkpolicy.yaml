@@ -1,7 +1,8 @@
 # Who may talk to whom. Ingress is denied by default; Postgres admits only pods labelled
 # realms.dragonhound.dev/db-client=true (the API, the tick workers, the migrate job), its own instances and the
 # CloudNativePG operator. The workers admit nothing (no ingress rule selects them). Egress is limited for our own
-# pods: the database, DNS, and for the workers the drand relays over HTTPS on public addresses.
+# pods: the database, DNS, and for the workers only the beacon proxy. The proxy, which has no database
+# password, is what opens HTTPS to the drand relays.
 # scripts/k8s.py smoke checks that an unlabelled pod can't reach Postgres. A CNI that ignores NetworkPolicy (kind's
 # default kindnet) fails that check, which is why CI runs kind with Calico; k3s enforces policies itself.
 apiVersion: networking.k8s.io/v1
@@ -91,7 +92,8 @@ spec:
         - port: 53
           protocol: TCP
 ---
-# The tick workers: the database, DNS, and HTTPS to public addresses (the drand relays, rules/beacon.py).
+# The tick workers: the database, DNS, and the beacon proxy. Not the public internet: they hold the
+# database password, and a public address allowlist cannot name the drand relays (one is Cloudflare anycast).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -108,6 +110,56 @@ spec:
               cnpg.io/cluster: realms-db
       ports:
         - port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: realms-beacon-proxy
+      ports:
+        - port: 8112
+          protocol: TCP
+---
+# The beacon proxy: DNS, and HTTPS to public addresses. It has no database password (beacon-proxy.yaml).
+# Its own process still refuses any CONNECT that is not a drand relay on port 443.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: realms-beacon-proxy-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: realms-beacon-proxy
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: realms-tick
+      ports:
+        - port: 8112
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: realms-beacon-proxy-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: realms-beacon-proxy
+  policyTypes: ["Egress"]
+  egress:
     - to:
         - namespaceSelector:
             matchLabels:

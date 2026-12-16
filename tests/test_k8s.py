@@ -501,6 +501,34 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
     assert not opened
 
 
+def _public_cidrs(policy: dict) -> list[str]:
+    return [
+        peer["ipBlock"]["cidr"]
+        for rule in policy.get("egress", [])
+        for peer in rule.get("to", [])
+        if peer.get("ipBlock")
+    ]
+
+
+def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
+    """Workers hold the database password, so they get no public route. The proxy has the route and no password."""
+    policies = by_name(of("NetworkPolicy"))
+    tick = policies["realms-tick-egress"]
+    assert _public_cidrs(tick) == []
+    proxy_peer = {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "realms-beacon-proxy"}}}
+    assert any(proxy_peer in rule.get("to", []) for rule in tick["egress"])
+    assert _public_cidrs(policies["realms-beacon-proxy-egress"]) == ["0.0.0.0/0"]
+    proxy = dict(pod_specs())["realms-beacon-proxy"]
+    env = proxy["spec"]["containers"][0].get("env") or []
+    assert not any(item["name"] == "PGPASSWORD" for item in env)
+    assert "realms.dragonhound.dev/db-client" not in proxy["metadata"]["labels"]
+    for name, tmpl in pod_specs():
+        if not name.startswith("realms-tick-"):
+            continue
+        tick_env = {item["name"]: item.get("value") for item in tmpl["spec"]["containers"][0]["env"]}
+        assert tick_env["HTTPS_PROXY"] == "http://realms-beacon-proxy:8112", name
+
+
 def test_the_postgres_check_accepts_any_selector_that_selects_the_db_pods():
     policies = by_name(of("NetworkPolicy"))
     by_expr = copy.deepcopy(policies)
