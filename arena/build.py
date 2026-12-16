@@ -91,6 +91,19 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html has an inline <script>: the CSP allows none")
     if re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/index.html has inline styles: put them in style.css (the CSP allows none)")
+    if len(re.findall(r"<h1\b", html, re.I)) != 1:
+        sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
+
+
+def check_not_found(html: str) -> None:
+    """arena/src/404.html: Pages serves it with a 404 for unknown paths; without it, every path is the home page with
+    a 200 (soft 404s). It must not be indexed or claim the home page as canonical, and it obeys the same CSP."""
+    if not re.search(r'<meta\s+name="robots"\s+content="noindex"', html):
+        sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
+    if re.search(r'rel="canonical"', html):
+        sys.exit("arena/src/404.html must not have a canonical link")
+    if re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>|<style\b|\sstyle=", html, re.I):
+        sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
 
 
 # Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the tag
@@ -413,6 +426,7 @@ def add_sea(tiles: Path, dest: Path, manifest: dict, prefix: str) -> None:
 def build(out: Path, use_tiles: bool) -> None:
     html = (SRC / "index.html").read_text()
     check_page(html)
+    check_not_found((SRC / "404.html").read_text())
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -548,8 +562,9 @@ def main() -> None:
     a = p.parse_args()
     if a.check:
         check_page((SRC / "index.html").read_text())
+        check_not_found((SRC / "404.html").read_text())
         assert "wasm-unsafe-eval" in headers()
-        print("arena/: strip, marker, no inline scripts or styles, CSP ok")
+        print("arena/: strip, marker, one h1, a noindex 404 page, no inline scripts or styles, CSP ok")
         return
     build(a.out, a.tiles)
 

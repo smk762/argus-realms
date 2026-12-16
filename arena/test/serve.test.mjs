@@ -130,3 +130,24 @@ test("a header set by two matching _headers rules is joined with a comma, as on 
     server.kill();
   }
 });
+
+test("a missing path is a 404 with the root's 404.html, as on Pages", async () => {
+  const root = mkdtempSync(join(tmpdir(), "arena-serve-"));
+  writeFileSync(join(root, "index.html"), "<p>home</p>");
+  writeFileSync(join(root, "404.html"), "<p>not found</p>");
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const server = spawn(process.execPath, [serve, root, String(port)], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((ok, fail) => {
+      server.stdout.on("data", (d) => String(d).includes("arena:") && ok());
+      server.on("exit", (code) => fail(new Error(`serve.mjs exited with ${code}`)));
+    });
+    for (const path of ["/zz-no-such-page-123", "/a/b/c.png"]) {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`);
+      assert.equal(r.status, 404, path);
+      assert.equal(await r.text(), "<p>not found</p>", path);
+    }
+  } finally {
+    server.kill();
+  }
+});
