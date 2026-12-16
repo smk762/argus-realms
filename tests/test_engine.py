@@ -746,6 +746,24 @@ def test_the_target_can_buy_a_mercenary_off_with_double_its_price():
     assert 0 < refund < price  # paid back for the minutes it didn't serve
 
 
+def test_only_a_mercenary_that_starts_now_can_buy_a_contract_off():
+    w = services_world()
+    out = step(w, [hire(1, 2, "merc", target=3)])
+    price = out.world.contracts[1].price
+    offer = 2 * price // 1000
+    out = step(out.world, [hire(3, 2, "guard", 121, offer=offer)])
+    assert out.order_results[121] == "ok"
+    assert out.world.contracts[1].status == "active"  # a guard does not buy the hunt off
+    guard = out.world.contracts[2]
+    assert guard.kind == "guard" and guard.status == "queued"
+    later = out.world.tick + 10
+    out = step(out.world, [hire(3, 2, "merc", 122, offer=offer, target=1, start=later)])
+    assert out.order_results[122] == "ok"
+    assert out.world.contracts[1].status == "active"  # a future start waits; it does not switch sides now
+    queued = out.world.contracts[3]
+    assert queued.status == "queued" and queued.start == later and queued.kind == "merc"
+
+
 def test_a_bot_on_the_job_splits_its_loot_with_the_hirer():
     w = services_world()
     w.units[3].hex = RING1[0]
