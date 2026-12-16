@@ -67,7 +67,7 @@ def bake_summary(jobs: list[dict]) -> dict:
     keys = {src.get("key") for j in jobs for src in (j.get("sources") or [])}
     commands = [c for c, used in (("dem", "copernicus-glo30" in keys), ("osm", "openstreetmap" in keys)) if used]
     commands += ["chunk"] + (["labels"] if any(j.get("labels") for j in jobs) else [])
-    chunk = [j["chunk"] for j in jobs if j.get("chunk")]
+    chunk = [j["chunk"] for j, _ in baked if j.get("chunk")]
     return {
         "recipe": _distinct(p.get("recipe") for p in params),
         "preset": _distinct(p.get("preset") for p in params),
