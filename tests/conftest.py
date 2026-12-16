@@ -12,6 +12,16 @@ from atlas_realms.db import migrate
 TEST_DSN = os.environ.get("ATLAS_REALMS_TEST_DSN")
 needs_db = pytest.mark.skipif(not TEST_DSN, reason="ATLAS_REALMS_TEST_DSN not set")
 
+# Property tests (hypothesis): CI runs a fixed set of examples, so a red run is the same run on a re-try and a
+# green one doesn't hide a flake behind luck; a local run explores new ones. HYPOTHESIS_PROFILE=deep hunts
+# (thousands of examples per test) when a rule or the tick engine changes.
+from hypothesis import settings as _hyp  # noqa: E402
+
+_hyp.register_profile("ci", derandomize=True, deadline=None, print_blob=True, database=None)
+_hyp.register_profile("dev", deadline=None)
+_hyp.register_profile("deep", deadline=None, max_examples=3000)
+_hyp.load_profile(os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev"))
+
 
 @pytest.fixture
 def db_url():

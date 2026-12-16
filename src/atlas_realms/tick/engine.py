@@ -364,7 +364,7 @@ class _Tick:
             clans = {x.clan_id for x in w.users.values() if x.clan_id is not None}
             if not isinstance(clan, int) or clan not in clans or clan == me.clan_id:
                 return "not a valid nemesis"
-            me.nemesis_user, me.nemesis_clan = None, clan
+            me.nemesis_user, me.nemesis_clan = None, int(clan)  # the number itself: JSON's `true` is an int here
         me.nemesis_tick = self.tick
         return "ok"
 
@@ -483,6 +483,7 @@ class _Tick:
         bot, kind = p.get("bot"), p.get("kind")
         if not isinstance(bot, int) or bot not in w.users or not w.users[bot].bot or bot == user_id:
             return "not a bot"
+        bot = w.users[bot].id  # the player's own id, whatever the payload held that found it (JSON's `true` finds 1)
         if kind not in SERVICES:
             return "unknown service"
         me = w.users[user_id]
@@ -494,7 +495,7 @@ class _Tick:
         if kind == "merc":
             target = p.get("target")
             if isinstance(target, int) and target in w.users:
-                c.target_user = target
+                c.target_user = w.users[target].id
             elif me.nemesis_user is not None or me.nemesis_clan is not None:
                 c.target_user, c.target_clan = me.nemesis_user, me.nemesis_clan
             elif active is not None and active.covers(me):
@@ -956,10 +957,20 @@ def over_price(price: int, max_price) -> str | None:
         return "bad max_price"
     if isinstance(max_price, float) and not math.isfinite(max_price):  # an int is finite, however long
         return "bad max_price"
-    # Half a milli-coin for the float's own rounding (12.4 * 1000 may be 12399.999...). Python compares int and float
-    # exactly, so an int too big for a float is simply a high limit, not an OverflowError.
-    if price - 0.5 > max_price * 1000:
-        return f"price changed: now {coins_shown(price):.1f} coins"
+    # Half a milli-coin for the float's own rounding (12.4 * 1000 may be 12399.999...), with both sides doubled so the
+    # price stays an int. Python compares int and float exactly, so an int too big for a float, the limit or the
+    # price (an absurd `offer`), is simply a high number, not an OverflowError.
+    limit = max_price * 1000
+    # A float of 2**53 or more is a whole number, so the half decides nothing there, and doubling it could reach
+    # infinity, which no price is over.
+    big = isinstance(limit, float) and abs(limit) >= 2**53
+    over = price > limit if big else 2 * price - 1 > 2 * limit
+    if over:
+        try:
+            shown = f"{coins_shown(price):.1f}"
+        except OverflowError:
+            shown = "far too many"  # no float holds it, so there is no number to show
+        return f"price changed: now {shown} coins"
     return None
 
 

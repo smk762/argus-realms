@@ -46,6 +46,8 @@ class Dice:
         n = hi - lo + 1
         if n <= 0:
             raise ValueError(f"empty range [{lo}, {hi}]")
+        if n > _SPAN:  # no word could ever be accepted: the loop below would never end
+            raise ValueError(f"range [{lo}, {hi}] holds more values than one {_WORD}-byte word")
         limit = _SPAN - _SPAN % n
         while True:
             w = self._word()

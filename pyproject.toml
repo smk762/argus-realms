@@ -26,7 +26,8 @@ server = ["fastapi>=0.110", "uvicorn>=0.27", "pmtiles>=3.3", "pillow>=10.0"]
 # httpx2 backs starlette's TestClient (the httpx path is deprecated), as in argus-atlas.
 # markdown-it-py renders the imported argus-atlas docs into docs.html at build time (scripts/atlas_docs.py).
 # pyyaml reads the Kubernetes manifests in tests/test_k8s.py.
-dev = ["pytest>=8.0", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "markdown-it-py>=3.0,<5", "numpy>=1.26", "pyyaml>=6.0"]
+# hypothesis runs the property tests (tests/test_*_properties.py, tests/test_solo_model.py).
+dev = ["pytest>=8.0", "ruff==0.15.16", "httpx>=0.27", "httpx2>=2.7", "markdown-it-py>=3.0,<5", "numpy>=1.26", "pyyaml>=6.0", "hypothesis>=6.100"]
 
 [tool.hatch.version]
 source = "vcs"

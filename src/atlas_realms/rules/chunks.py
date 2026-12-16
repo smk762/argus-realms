@@ -67,7 +67,7 @@ def cell_chunks(cell: str, z: int) -> list[Tile]:
     boundary = h3.cell_to_boundary(cell)
     found = {_tile_at(lat, lng, z) for lat, lng in [h3.cell_to_latlng(cell), *boundary]}
     xs, ys = [t[1] for t in found], [t[2] for t in found]
-    if max(xs) - min(xs) > 1 or max(ys) - min(ys) > 1:  # wrapped round the antimeridian: no box to search
+    if max(xs) - min(xs) > max(1, 2**z // 2):  # wrapped round the antimeridian: no box to search
         return sorted(found)
     ring = [lonlat_to_mercator(lng, lat) for lat, lng in boundary]
     for x in range(min(xs), max(xs) + 1):
