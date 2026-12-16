@@ -48,6 +48,10 @@ createServer(async (req, res) => {
     const type = TYPES[extname(file)] || "application/octet-stream";
     res.writeHead(200, { "content-type": type, ...Object.fromEntries(set) }).end(body);
   } catch {
-    res.writeHead(404, { "Content-Type": "text/plain" }).end("not found");
+    // Like Pages: a 404.html at the root is the body of every 404 (and without one, Pages would answer 200 with the
+    // home page, so a page that leans on that fallback can't pass here).
+    const page = await readFile(join(root, "404.html")).catch(() => null);
+    if (page) res.writeHead(404, { "Content-Type": TYPES[".html"] }).end(page);
+    else res.writeHead(404, { "Content-Type": "text/plain" }).end("not found");
   }
 }).listen(port, "127.0.0.1", () => console.log(`arena: http://127.0.0.1:${port}/`));

@@ -27,6 +27,28 @@ def _png(path: Path, colour=(20, 60, 120)) -> None:
     PIL.new("RGB", (16, 16), colour).save(path)
 
 
+# -- the pages ------------------------------------------------------------------------------------
+
+
+def test_the_page_has_one_h1_and_a_second_fails_the_build():
+    page = (ROOT / "arena" / "src" / "index.html").read_text()
+    build.check_page(page)  # the real page passes
+    with pytest.raises(SystemExit, match="exactly one <h1>"):
+        build.check_page(page.replace("</body>", "<h1>Again</h1></body>"))
+
+
+def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    build.check_not_found(page)  # the real page passes, and build() copies arena/src/ into dist/
+    for bad, why in [
+        (page.replace('<meta name="robots" content="noindex">', ""), "noindex"),
+        (page.replace("</head>", '<link rel="canonical" href="https://realms.dragonhound.dev/"></head>'), "canonical"),
+        (page.replace("</head>", "<script>1</script></head>"), "inline script"),
+    ]:
+        with pytest.raises(SystemExit, match=why):
+            build.check_not_found(bad)
+
+
 # -- sea_fog ---------------------------------------------------------------------------------------
 
 

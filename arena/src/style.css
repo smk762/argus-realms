@@ -23,7 +23,7 @@ body { font: var(--dh-text-sm)/1.4 var(--dh-font); }
 #title { top: calc(var(--dh-strip-h) + 10px); left: 52px; padding: 6px 12px 8px; display: flex; flex-direction: column; gap: 6px; }
 .title-row { display: flex; align-items: baseline; gap: 12px; }
 #clock { font-size: 13px; color: var(--quiet); font-variant-numeric: tabular-nums; }
-h1 { font-size: 16px; margin: 0; letter-spacing: 0.02em; }
+h1, .dialog-title { font-size: 16px; margin: 0; letter-spacing: 0.02em; } /* one h1 a page: dialogs use h2 */
 
 #sidebar {
   top: calc(var(--dh-strip-h) + 10px); right: 10px; bottom: calc(var(--bar-h) + 20px); width: 300px;
