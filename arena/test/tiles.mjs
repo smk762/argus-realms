@@ -19,6 +19,9 @@ const painted = JSON.parse(readFileSync(join(dist, "regions.json"), "utf8")).reg
 if (!painted.length) { console.log("placeholder build: no painted tiles to check"); process.exit(0); }
 
 const server = spawn("python3", ["-m", "http.server", String(port), "--bind", "127.0.0.1", "--directory", dist], { stdio: "ignore" });
+// No python3 on PATH is an 'error' event, not an exception: without a listener it is thrown uncaught, past the finally.
+const serverFailed = new Promise((_, no) => server.on("error", (e) => no(new Error(`cannot start python3 http.server: ${e.message}`))));
+serverFailed.catch(() => {}); // handled where raced; this keeps a late failure from being unhandled
 const problems = [];
 const tiles = new Map(); // url -> status
 const failures = []; // [url, status] of every failed tile, by status or in transport: a later 200 doesn't hide it
@@ -26,7 +29,7 @@ const TILE = /\/tiles\/([a-z-]+)\/[a-z]+\/\d+\/\d+\/\d+\.webp$/;
 const perRegion = new Map(); // region -> tiles loaded
 let ranged = 0, browser;
 try {
-  await new Promise((ok) => setTimeout(ok, 800));
+  await Promise.race([new Promise((ok) => setTimeout(ok, 800)), serverFailed]);
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
   for (const region of painted) {
     const m = JSON.parse(readFileSync(join(dist, region.manifest), "utf8"));
