@@ -1,9 +1,14 @@
-"""scripts/sea_mask.py: the tile URLs it fetches come from a remote TileJSON, so only https is ever opened."""
+"""scripts/sea_mask.py: the tile URLs it fetches come from a remote TileJSON, so only https is ever opened, through redirects too."""
 
+import http.client
 import importlib
+import ssl
+import subprocess
 import sys
+import threading
 import types
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -26,7 +31,7 @@ def sea_mask(monkeypatch):
 def test_fetch_refuses_a_non_https_url(sea_mask, monkeypatch, url):
     # Calls fetch() directly; the TileJSON-to-fetch wiring in main() is not exercised here.
     opened = []
-    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", lambda *a, **k: opened.append(a))
+    monkeypatch.setattr(sea_mask, "_open", lambda *a, **k: opened.append(a))
     monkeypatch.setattr(sea_mask, "CACHE", None)
     with pytest.raises(ValueError, match="non-https"):
         sea_mask.fetch(url)
@@ -72,7 +77,7 @@ def test_a_tile_response_over_the_cap_is_refused(sea_mask, monkeypatch):
     def urlopen(req, timeout=30):
         return bodies.pop(0)
 
-    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(sea_mask, "_open", urlopen)
     url = "https://tiles.example/planet/0/0/0.pbf"
     with pytest.raises(ValueError, match="exceeds"):
         sea_mask.fetch(url)
@@ -95,7 +100,7 @@ def test_permanent_http_errors_are_not_retried(sea_mask, monkeypatch, code):
         calls.append(1)
         raise _http_error(code)
 
-    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(sea_mask, "_open", urlopen)
     sleeps = []
     monkeypatch.setattr(sea_mask.time, "sleep", lambda seconds: sleeps.append(seconds))
     with pytest.raises(urllib.error.HTTPError) as raised:
@@ -113,7 +118,7 @@ def test_transient_http_errors_are_retried(sea_mask, monkeypatch, code):
         calls.append(1)
         raise _http_error(code)
 
-    monkeypatch.setattr(sea_mask.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(sea_mask, "_open", urlopen)
     sleeps = []
     monkeypatch.setattr(sea_mask.time, "sleep", lambda seconds: sleeps.append(seconds))
     with pytest.raises(urllib.error.HTTPError) as raised:
@@ -121,3 +126,80 @@ def test_transient_http_errors_are_retried(sea_mask, monkeypatch, code):
     assert raised.value.code == code
     assert len(calls) == 4
     assert sleeps == [1, 2, 4]
+
+
+def _serve(handler: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, int]:
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, port
+
+
+def test_an_https_tile_url_that_redirects_off_https_is_refused(sea_mask, tmp_path, monkeypatch):
+    clear = {}
+
+    class Clear(BaseHTTPRequestHandler):
+        def do_GET(self):
+            clear["hit"] = True
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"cleartext")
+
+        def log_message(self, *_args):
+            return
+
+    clear_httpd, clear_port = _serve(Clear)
+    location = f"http://127.0.0.1:{clear_port}/tile"
+
+    class Bounce(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    bounce = ThreadingHTTPServer(("127.0.0.1", 0), Bounce)
+    bounce.socket = ctx.wrap_socket(bounce.socket, server_side=True)
+    port = bounce.server_address[1]
+    threading.Thread(target=bounce.serve_forever, daemon=True).start()
+
+    def trusted(_version):
+        client = ssl.create_default_context()
+        client.load_verify_locations(cert)
+        return client
+
+    monkeypatch.setattr(http.client, "_create_https_context", trusted)
+    try:
+        with pytest.raises(ValueError, match="non-https"):
+            sea_mask._fetch(f"https://127.0.0.1:{port}/tile")
+    finally:
+        bounce.shutdown()
+        clear_httpd.shutdown()
+    assert "hit" not in clear
