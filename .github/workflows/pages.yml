@@ -74,7 +74,7 @@ jobs:
           path: build/tiles
           key: tiles-${{ hashFiles('data/tiles.lock.json') }}
       - if: steps.tiles.outputs.ready == 'true'
-        run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+        run: uv sync --locked --python 3.12 --extra server --extra dev
       - if: steps.tiles.outputs.ready == 'true'
         run: make test # a dispatch doesn't wait for CI
         env:

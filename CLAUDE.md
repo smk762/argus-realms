@@ -67,7 +67,7 @@ with its first cell unchanged.
 ## Commands
 
 ```bash
-make install   # uv venv --python 3.12 + editable install with [dev]
+make install   # uv sync --locked --python 3.12 with [server,dev]
 make test      # includes @slow statistical checks (~2 s)
 make lint      # ruff 0.15.16 check + format --check
 make format

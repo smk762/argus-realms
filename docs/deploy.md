@@ -16,7 +16,7 @@ isn't hosted yet.
 
 - **Repo:** clone `github.com/smk762/argus-realms` and branch off `dev`. Older private clones carry history that must not be pushed here; don't add them as remotes.
 - **Commit identity:** commit as `dragonhound <35845239+smk762@users.noreply.github.com>`, with `TZ=UTC` set so commit times don't carry a local offset.
-- **Python:** `uv` and Python 3.12, then `make install`. This makes a venv with `[server,dev]`.
+- **Python:** `uv` and Python 3.12, then `make install`. This installs `[server,dev]` from `uv.lock`.
 - **Node 22 or newer** (CI uses 22): `npm ci --prefix arena` for the arena build. Pyodide is pinned in `arena/package.json`.
 - **Check:** `make check` runs lint, tests, the static page checks and the arena parity test. This is what CI runs.
 
