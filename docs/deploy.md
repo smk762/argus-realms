@@ -197,9 +197,11 @@ so the password never sits in a connection string.
 
 Ingress is denied by default. Postgres admits only pods labelled `realms.dragonhound.dev/db-client=true` (the API,
 the workers and the migrate job), its own instances, and the CloudNativePG operator. The workers admit nothing. They
-may reach the database, DNS, and HTTPS on public addresses (the drand relays); the API and the migrate job may reach
-only the database and DNS. k3s enforces NetworkPolicy itself. kind's default CNI does not, so CI's cluster runs
-Calico, and the smoke test fails if a pod without the label can reach Postgres.
+may reach the database, DNS, and the beacon proxy (`realms-beacon-proxy`). That proxy holds no database
+password and is the only pod that may open HTTPS to public addresses; it accepts CONNECT only to the drand
+relays. The API and the migrate job may reach only the database and DNS. k3s enforces NetworkPolicy itself.
+kind's default CNI does not, so CI's cluster runs Calico, and the smoke test fails if a pod without the label
+can reach Postgres.
 
 ### Health
 
