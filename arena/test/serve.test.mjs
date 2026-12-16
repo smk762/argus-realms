@@ -65,3 +65,29 @@ test("a name with \"..\" in it is served, and no request reaches outside the roo
     server.kill();
   }
 });
+
+test("a header set by two matching _headers rules is joined with a comma, as on Pages", async () => {
+  const root = mkdtempSync(join(tmpdir(), "arena-serve-"));
+  writeFileSync(join(root, "index.html"), "<p>ok</p>");
+  writeFileSync(join(root, "_headers"), [
+    "/*", "  Content-Security-Policy: default-src 'self'", "  X-One: 1",
+    "/index.html", "  Content-Security-Policy: img-src 'none'", "  Content-Type: text/plain", "",
+  ].join("\n"));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const server = spawn(process.execPath, [serve, root, String(port)], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((ok, fail) => {
+      server.stdout.on("data", (d) => String(d).includes("arena:") && ok());
+      server.on("exit", (code) => fail(new Error(`serve.mjs exited with ${code}`)));
+    });
+    const both = await fetch(`http://127.0.0.1:${port}/index.html`);
+    assert.equal(both.headers.get("content-security-policy"), "default-src 'self', img-src 'none'");
+    assert.equal(both.headers.get("x-one"), "1");
+    assert.equal(both.headers.get("content-type"), "text/plain"); // a rule replaces the server's own default
+    const one = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(one.headers.get("content-security-policy"), "default-src 'self'");
+    assert.equal(one.headers.get("content-type"), "text/html; charset=utf-8");
+  } finally {
+    server.kill();
+  }
+});

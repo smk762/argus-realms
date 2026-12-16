@@ -796,9 +796,10 @@ def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():
     out = step(w, [hire(1, 2, "guard", max_price=confirmed["hire_guard"]),
                    Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": confirmed["buy_city"]}, seq=130)])  # fmt: skip
     assert out.order_results == {120: "ok", 130: "ok"}
-    paid = [e for e in out.ledger if e.user_id == 1 and e.amount < 0]
-    assert len(paid) == 2 and all(-e.amount <= max(confirmed.values()) * 1000 for e in paid)
-    assert -sum(e.amount for e in paid) <= sum(confirmed.values()) * 1000
+    paid = sorted((e.reason, -e.amount) for e in out.ledger if e.user_id == 1 and e.amount < 0)
+    assert [reason for reason, _ in paid] == ["buy_city", "hire:guard"]
+    (_, city_paid), (_, guard_paid) = paid  # each order against its own price, not the larger of the two
+    assert city_paid <= confirmed["buy_city"] * 1000 and guard_paid <= confirmed["hire_guard"] * 1000
 
 
 def test_a_confirmed_price_below_the_charge_is_refused_however_close():
