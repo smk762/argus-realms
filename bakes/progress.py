@@ -20,11 +20,14 @@ MAPS = os.environ.get("ATLAS_MAPS", "var/maps")  # the same ATLAS_MAPS the plan 
 
 def main(plan: str) -> None:
     jobs = re.findall(r"--out /data/out/atlas/(\S+)", Path(plan).read_text())
+    maps = Path(MAPS).resolve()
     done = []
     for job in jobs:
-        tiles = os.path.join(MAPS, job, "fantasy.pmtiles")
-        if os.path.exists(tiles):
-            done.append((os.path.getmtime(tiles), job))
+        tiles = maps / job / "fantasy.pmtiles"
+        if not tiles.resolve().is_relative_to(maps):  # argus_cortex.fs.safe_join, without the dependency
+            raise ValueError(f"{plan}: job {job!r} is outside {MAPS}")
+        if tiles.exists():
+            done.append((tiles.stat().st_mtime, job))
     done.sort()
     total, n = len(jobs), len(done)
     print(f"{n}/{total} jobs done ({n / total:.0%})" if total else "no jobs in plan")
