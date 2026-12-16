@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { headersExit } from "../scripts/headers-exit.mjs";
 
 const serve = join(resolve(dirname(fileURLToPath(import.meta.url)), ".."), "scripts", "serve.mjs");
 
@@ -32,12 +33,50 @@ test("a _headers file with a header before any path fails at start with the line
   for (const [text, why] of [["  X-Bad: 1\n/*\n  X-Ok: 2\n", "line 1: a header before any path"], ["/*\n  no colon\n", "line 2: not Name: value"]]) {
     const root = mkdtempSync(join(tmpdir(), "arena-serve-"));
     writeFileSync(join(root, "_headers"), text);
-    const server = spawn(process.execPath, [serve, root, "0"], { stdio: ["ignore", "ignore", "pipe"] });
+    const server = spawn(process.execPath, [serve, root, "0"], { stdio: ["ignore", "pipe", "pipe"] });
     let err = "";
     server.stderr.on("data", (d) => { err += d; });
-    const code = await new Promise((ok) => server.on("exit", ok));
-    assert.notEqual(code, 0);
-    assert.match(err, new RegExp(`_headers ${why}`));
+    try {
+      const code = await headersExit(server);
+      assert.notEqual(code, 0);
+      assert.match(err, new RegExp(`_headers ${why}`));
+    } finally {
+      server.kill();
+    }
+  }
+});
+
+test("a listening or stuck child fails the _headers wait and is killed instead of hanging", async () => {
+  // Stand-ins for a regressed serve.mjs: one prints the ready line and listens, one never exits and never prints.
+  // A safety kill makes a regression to an unbounded 'exit' wait fail this test instead of hanging the runner.
+  for (const [script, why, ms] of [
+    ["console.log('arena: http://127.0.0.1:1/'); setInterval(() => {}, 1e6)", /accepted a bad _headers file/, 8000],
+    ["setInterval(() => {}, 1e6)", /kept running instead of rejecting/, 250],
+  ]) {
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    const safety = setTimeout(() => child.kill(), ms + 2000);
+    const started = Date.now();
+    try {
+      // Same shape as the _headers test: the failure path kills in finally, so a listening child cannot outlive the wait.
+      await assert.rejects(async () => {
+        try {
+          await headersExit(child, ms);
+        } finally {
+          child.kill();
+        }
+      }, why);
+      assert.ok(Date.now() - started < ms + 1500, "wait was not bounded");
+      assert.ok(child.killed, "child was not killed");
+    } finally {
+      clearTimeout(safety);
+      child.kill();
+      const hard = setTimeout(() => child.kill("SIGKILL"), 500);
+      await new Promise((ok) => {
+        if (child.exitCode !== null || child.signalCode !== null) return ok();
+        child.on("exit", ok);
+      });
+      clearTimeout(hard);
+    }
   }
 });
 
