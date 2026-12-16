@@ -15,7 +15,7 @@ import urllib.request
 
 import structlog
 
-from atlas_realms.rules.beacon import CHAIN_HASH, Beacon, matches, round_after, round_time
+from atlas_realms.rules.beacon import CHAIN_HASH, Beacon, matches, round_after, round_time, verified
 
 log = structlog.get_logger()
 
@@ -52,7 +52,7 @@ def fetch(r: int, relay: str) -> Beacon | None:
         return None
     try:
         b = Beacon(round=int(body["round"]), signature=bytes.fromhex(body["signature"]))
-        ok = b.round == r and matches(b, body["randomness"])
+        ok = b.round == r and matches(b, body["randomness"]) and verified(b)
     except (AttributeError, KeyError, TypeError, ValueError):
         ok = False
     if not ok:

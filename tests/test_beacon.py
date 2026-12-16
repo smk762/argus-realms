@@ -15,6 +15,26 @@ RANDOMNESS = "9bd369906c3627e9d643ecfd0d7967a8e78e14fd557aa2e6665c89978e2e8e8c"
 PUBLISHED = 1794111501
 
 
+def test_a_round_is_kept_only_when_its_signature_verifies():
+    assert rb.verified(Beacon(ROUND, SIGNATURE))
+    assert not rb.verified(Beacon(ROUND + 1, SIGNATURE))
+    assert not rb.verified(Beacon(0, SIGNATURE))
+    forged = SIGNATURE[:-1] + bytes([SIGNATURE[-1] ^ 0x01])
+    assert not rb.verified(Beacon(ROUND, forged))
+    assert not rb.verified(Beacon(ROUND, SIGNATURE + b"\x00"))
+
+
+def test_fetch_rejects_a_signature_that_only_hashes_to_the_advertised_randomness(monkeypatch):
+    import hashlib
+    import io
+    import json
+
+    forged = SIGNATURE[:-1] + bytes([SIGNATURE[-1] ^ 0x01])
+    body = {"round": ROUND, "signature": forged.hex(), "randomness": hashlib.sha256(forged).hexdigest()}
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(json.dumps(body).encode()))
+    assert tb.fetch(ROUND, "https://relay") is None
+
+
 def test_randomness_is_sha256_of_signature():
     b = Beacon(ROUND, SIGNATURE)
     assert b.randomness.hex() == RANDOMNESS
