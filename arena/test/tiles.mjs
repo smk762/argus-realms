@@ -36,8 +36,12 @@ try {
     page.on("console", (msg) => { if (msg.type() === "error") problems.push(`${region.id} console: ${msg.text()}`); });
     page.on("pageerror", (e) => problems.push(`${region.id} page error: ${e.message}`));
     page.on("request", (r) => { if (r.headers().range) ranged++; });
-    // A reset, refused or aborted tile never gets a response: it is a failure too.
-    page.on("requestfailed", (r) => { if (TILE.test(r.url())) failures.push([r.url(), r.failure()?.errorText || "failed"]); });
+    // A reset or refused tile never gets a response: it is a failure too. MapLibre itself cancels in-flight tiles
+    // (net::ERR_ABORTED) when the region is picked or jumpTo moves on: that is the client, not the server.
+    page.on("requestfailed", (r) => {
+      const why = r.failure()?.errorText || "failed";
+      if (TILE.test(r.url()) && why !== "net::ERR_ABORTED") failures.push([r.url(), why]);
+    });
     page.on("response", (r) => {
       const hit = r.url().match(TILE);
       if (!hit) return;
