@@ -188,7 +188,7 @@ class _Tick:
             return
         # Loot is paid out of the bot's own treasury (its hexes' income and loot it took), never minted.
         purse = self.w.users[loser.user_id]
-        amount = min(purse.treasury, t.bounty_cap, t.bounty_base + t.bounty_per_kill * loser.kills)
+        amount = bounty_of(purse.treasury, loser.kills, t)
         if amount:
             purse.treasury -= amount
             # A bot on a mercenary or guard job splits its loot evenly with whoever hired it.
@@ -979,6 +979,12 @@ def over_price(price: int, max_price) -> str | None:
             shown = "far too many"  # no float holds it, so there is no number to show
         return f"price changed: now {shown} coins"
     return None
+
+
+def bounty_of(treasury: int, kills: int, t: Tunables = DEFAULT) -> int:
+    """What killing a bot pays from its purse (milli-coins): bounty_base + bounty_per_kill x kills, capped at
+    bounty_cap and at what it holds. The state shows this figure, so the client never repeats the formula."""
+    return min(treasury, t.bounty_cap, t.bounty_base + t.bounty_per_kill * kills)
 
 
 def coins_shown(milli: int) -> float:
