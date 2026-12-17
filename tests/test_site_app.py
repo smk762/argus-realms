@@ -73,7 +73,9 @@ def test_a_stale_areas_failure_leaves_the_area_chosen_since():
     assert re.search(r"area\s*=\s*byId\[id\]", choose_area)
     out = subprocess.run(
         [NODE, "-e", HARNESS.replace("__CLEAR__", clear_names).replace("__CHOOSE__", choose_area)],
-        capture_output=True, text=True, check=True
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     result = json.loads(out)
     assert result["area"] == "b"
