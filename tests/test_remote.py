@@ -162,7 +162,22 @@ def test_rclone_times_out_and_cannot_wait_on_a_prompt(monkeypatch):
     assert seen["stdin"] is subprocess.DEVNULL
 
 
+def _markdown_section(text, heading):
+    """Text from a heading line up to, but not including, the next heading of the same or higher level."""
+    start = text.index("\n" + heading) + 1
+    after = text[start + len(heading):]
+    end = len(after)
+    for marker in ("\n## ", "\n# "):
+        found = after.find(marker)
+        if 0 <= found < end:
+            end = found
+    return text[start:start + len(heading) + end]
+
+
 def test_the_deploy_docs_record_the_version_query():
     # docs/deploy.md section 9, not the ADR: an accepted ADR only changes its status.
     text = Path(__file__).resolve().parents[1].joinpath("docs/deploy.md").read_text()
-    assert "?v=" in text and "cacheUrl" in text
+    section = _markdown_section(text, "## 9. ")
+    assert section.startswith("## 9. ")
+    assert "\n## " not in section and "\n# " not in section
+    assert "?v=" in section and "cacheUrl" in section
