@@ -82,26 +82,84 @@ class Handler(StreamRequestHandler):
             return
 
 
+def _interest(
+    sel: selectors.BaseSelector,
+    sock: socket.socket,
+    events: int,
+    current: dict[socket.socket, int],
+) -> None:
+    previous = current.get(sock)
+    if previous == events:
+        return
+    if not events:
+        if previous is not None:
+            sel.unregister(sock)
+            del current[sock]
+        return
+    if previous is None:
+        sel.register(sock, events)
+    else:
+        sel.modify(sock, events)
+    current[sock] = events
+
+
 def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
+    # A blocking sendall in this single thread stalls the reverse read. When both
+    # peers write at once, each kernel buffer fills and the tunnel deadlocks inside
+    # sendall, so the select timeout never fires. Buffer each direction and register
+    # EVENT_WRITE only while that buffer still has bytes.
     pair = {client: upstream, upstream: client}
+    pending: dict[socket.socket, bytearray] = {client: bytearray(), upstream: bytearray()}
+    closed: set[socket.socket] = set()
+    interest: dict[socket.socket, int] = {}
+    for sock in pair:
+        sock.setblocking(False)
+
+    def watch(sock: socket.socket) -> None:
+        events = selectors.EVENT_WRITE if pending[sock] else 0
+        if sock not in closed:
+            events |= selectors.EVENT_READ
+        _interest(sel, sock, events, interest)
+
     with selectors.DefaultSelector() as sel:
-        sel.register(client, selectors.EVENT_READ)
-        sel.register(upstream, selectors.EVENT_READ)
+        for sock in pair:
+            watch(sock)
         while True:
-            events = sel.select(timeout=60)
+            if closed and not any(pending.values()):
+                return
+            try:
+                events = sel.select(timeout=60)
+            except OSError:
+                return
             if not events:
                 return
-            for key, _ in events:
-                try:
-                    data = key.fileobj.recv(65536)
-                except OSError:
-                    return
-                if not data:
-                    return
-                try:
-                    pair[key.fileobj].sendall(data)
-                except OSError:
-                    return
+            for key, mask in events:
+                sock = key.fileobj
+                if mask & selectors.EVENT_READ and sock not in closed:
+                    try:
+                        data = sock.recv(65536)
+                    except BlockingIOError:
+                        data = None
+                    except OSError:
+                        return
+                    if data == b"":
+                        closed.add(sock)
+                        watch(sock)
+                    elif data:
+                        dest = pair[sock]
+                        pending[dest].extend(data)
+                        watch(dest)
+                if mask & selectors.EVENT_WRITE and pending[sock]:
+                    try:
+                        sent = sock.send(pending[sock])
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        return
+                    if not sent:
+                        return
+                    del pending[sock][:sent]
+                    watch(sock)
 
 
 class Server(ThreadingTCPServer):
