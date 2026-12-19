@@ -65,3 +65,52 @@ def test_one_tick_still_raises_and_the_heartbeat_is_still_touched(
     with pytest.raises(RuntimeError, match="engine"):
         runner.main()
     assert (tmp_path / "heartbeat").exists()
+
+
+def _warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    logged: list[str] = []
+
+    def warning(event: str, **_kw: object) -> None:
+        logged.append(event)
+
+    monkeypatch.setattr(runner.log, "warning", warning)
+    return logged
+
+
+def test_a_heartbeat_touch_failure_does_not_stop_the_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = 0
+
+    def run_once(_conn: _Conn, **_kw: object) -> None:
+        nonlocal seen
+        seen += 1
+        if seen == 1:
+            return
+        raise SystemExit("ticked")
+
+    logged = _warnings(monkeypatch)
+    monkeypatch.setattr(runner, "connect", lambda dsn=None: _Conn())
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    # Parent directory is missing, so Path.touch() raises FileNotFoundError (an OSError).
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path / "missing", "--loop"))
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert seen == 2
+    assert logged.count("heartbeat_touch_failed") == 2
+
+
+def test_a_heartbeat_touch_failure_does_not_mask_the_tick_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def run_once(_conn: _Conn, **_kw: object) -> None:
+        raise RuntimeError("engine")
+
+    logged = _warnings(monkeypatch)
+    monkeypatch.setattr(runner, "connect", lambda dsn=None: _Conn())
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path / "missing"))
+    with pytest.raises(RuntimeError, match="engine"):
+        runner.main()
+    assert logged == ["heartbeat_touch_failed"]
