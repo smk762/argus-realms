@@ -85,7 +85,7 @@ jobs:
 
       # Refuses tiles baked at another argus-atlas commit than docs/atlas/sync.json.
       - if: steps.tiles.outputs.ready == 'true'
-        run: make static
+        run: make static-build # not `static`: that exports the raw bakes, which CI does not have
         env:
           OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
       - if: steps.tiles.outputs.ready == 'true'

@@ -79,13 +79,13 @@ Atlas publishes the argus-atlas docs at `/docs/`, and "How it was made" links ea
 
 `.github/workflows/pages.yml` deploys both sites from every `dev` commit that passes CI. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
 
-**Publishing a tile set** (after a bake, on a machine with `var/tiles-areas/` or `var/maps/`):
+**Publishing a tile set** (after a bake, on a machine with `var/maps/`):
 ```bash
 make tiles-pack                      # dist/tiles-<sha>.tar, without patron-only styles, and data/tiles.lock.json
 tag=$(jq -r .tag data/tiles.lock.json)
 gh release create "$tag" "dist/$tag.tar" --target dev --latest=false --title "Map tiles $tag" --notes "Painted tiles for Atlas and Realms."
 ```
-Without the current bakes in `var/maps/`, `make tiles-pack` would first re-export the stale ones over `var/tiles-areas/`: move them aside, or set `MAPS` to an empty folder. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine.
+`make tiles-pack` exports the bakes in `var/maps/` first, and fails if an area has none. To pack the tiles already in `var/tiles-areas/`, run `uv run --no-sync python scripts/tiles_release.py pack --areas "iceland reunion cook-strait"`. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine. Then `make static-build` builds Atlas from it, as CI does.
 
 The manual commands below are the fallback.
 
