@@ -2,7 +2,7 @@ UV ?= uv
 
 TEST_DSN ?= postgresql://atlas:atlas@127.0.0.1:5433/postgres
 
-.PHONY: help install lint format test test-db check static-check atlas-docs bake-plans sim db-up db-down migrate tick tiles static sea-masks preview clean \
+.PHONY: help install lint format test test-db check static-check atlas-docs bake-plans sim db-up db-down migrate tick tiles static static-build sea-masks preview clean \
 	tiles-pack tiles-fetch arena arena-check arena-painted arena-test arena-dev arena-tiles-test \
 	k8s-regions k8s-images k8s-up k8s-deploy k8s-smoke k8s-down
 
@@ -55,9 +55,9 @@ tick:  ## Run one game tick against $$ATLAS_REALMS_DSN (LOOP=1 to keep ticking)
 MAPS ?= var/maps
 
 # A missing bake fails the recipe. TILES_ALLOW_MISSING=1 removes that area's previous export and continues,
-# so a stale tree cannot be packed or deployed.
+# so a stale tree cannot be packed or deployed. No commas in the messages: inside $(if) they separate arguments.
 tiles:  ## Export every area's chunks ($$MAPS/areas/<area>/<style>/<job>) to var/tiles-areas/<area>: Atlas and the arena
-	$(foreach a,$(AREAS),$(if $(wildcard $(MAPS)/areas/$(a)),$(UV) run --no-sync python -m atlas_realms.tiles $(MAPS)/areas/$(a) var/tiles-areas/$(a) --overview-min $(or $(OVERVIEW_MIN_$(a)),5),$(if $(filter 1,$(TILES_ALLOW_MISSING)),rm -rf var/tiles-areas/$(a) && echo "tiles: no bake in $(MAPS)/areas/$(a), removed var/tiles-areas/$(a)",echo "tiles: no bake in $(MAPS)/areas/$(a)" >&2 && exit 1)) &&) true
+	$(foreach a,$(AREAS),$(if $(wildcard $(MAPS)/areas/$(a)),$(UV) run --no-sync python -m atlas_realms.tiles $(MAPS)/areas/$(a) var/tiles-areas/$(a) --overview-min $(or $(OVERVIEW_MIN_$(a)),5),$(if $(filter 1,$(TILES_ALLOW_MISSING)),rm -rf var/tiles-areas/$(a) && echo "tiles: no bake in $(MAPS)/areas/$(a); removed var/tiles-areas/$(a)",echo "tiles: no bake in $(MAPS)/areas/$(a)" >&2 && exit 1)) &&) true
 
 # Atlas's published areas: the baked ones. bonifacio, seto, salish and cape have plans (bakes/<id>.sh) and AREA_INFO in
 # scripts/build_static.py; add each here once baked. The arena's regions (arena/regions.json) paint from the same exports.
@@ -80,6 +80,9 @@ tiles-fetch:  ## Download the tiles data/tiles.lock.json names, checked against 
 	$(UV) run --no-sync python scripts/tiles_release.py fetch --areas "$(AREAS)"
 
 static: tiles  ## Static map demo (no game, areas in $$MAPS/areas/<area>/<style>/<job>) in dist/static, e.g. for Cloudflare Pages
+	$(MAKE) static-build
+
+static-build:  ## Build dist/static from the tiles already in var/tiles-areas (after tiles-fetch, or a previous export)
 	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
 sea-masks: static  ## Remake data/masks (where painted sea may show) from the OpenFreeMap ocean, then rebuild dist/static
