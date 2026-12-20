@@ -15,7 +15,8 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 - A release tag publishes the shared world's image, `ghcr.io/smk762/argus-realms`, and a GitHub Release with the
   version's section of this file (#122, #123). `make k8s-images APP_REF=<image>` runs a published image instead of
   building one.
-- Property-based tests for the rules, the tick engine's orders and the solo game (#106), and CI on Python 3.13 (#110).
+- Property-based tests for the rules, the tick engine's orders and the solo game (#106), and for the arena in a browser
+  (#170); CI on Python 3.13 (#110).
 
 ### Changed
 
@@ -23,6 +24,8 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 - On Kubernetes, tick workers reach the drand relays only through a beacon proxy that holds no database password (#119).
 - Python dependencies install from `uv.lock` (#118, #121).
 - The hosted Atlas is built from the published tile set, not from local bakes (#138).
+- Requires argus-atlas 0.6 and argus-cortex 0.22. The shared world's `/health` answers 503 until every
+  region's database is migrated and seeded, with `?checks=0` too, which used to answer 200 (#168).
 
 ### Fixed
 
