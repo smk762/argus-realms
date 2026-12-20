@@ -25,8 +25,6 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from atlas_realms.tiles import bake_summary
-
 LAYERS = ("coast", "inland")  # top first: the page (site/app.js, addStyle) puts each under the one before
 RCLONE_TIMEOUT = 600  # a stalled remote or a password prompt must not hang the publish
 
@@ -78,6 +76,8 @@ def build_manifest(area: str, sidecars: dict[tuple[str, str], dict], jobs: dict[
                 "version": (sc.get("sha256") or "")[:16] or sc["created_at"],
             }
         )
+    from atlas_realms.tiles import bake_summary
+
     for name, entry in styles.items():
         entry["bake"] = bake_summary(jobs.get(name, []))
     layers = [ly for s in styles.values() for ly in s["layers"]]
@@ -101,7 +101,11 @@ def merge_labels(collections: list[dict]) -> dict:
     """
     seen, features = set(), []
     for fc in collections:
+        if not isinstance(fc, dict):
+            continue
         for f in fc.get("features") or []:
+            if not isinstance(f, dict):
+                continue
             geom = f.get("geometry") or {}
             coords = geom.get("coordinates") if geom.get("type") == "Point" else None
             if not isinstance(coords, list) or len(coords) < 2 or isinstance(coords[0], list | tuple):
@@ -114,7 +118,7 @@ def merge_labels(collections: list[dict]) -> dict:
             if not isinstance(props, dict):
                 props = {}
             name = props.get("name")
-            if isinstance(name, list | dict):  # JSON's unhashable types, e.g. one name per language
+            if not isinstance(name, str | int | float | type(None)):
                 name = json.dumps(name, sort_keys=True)
             key = (name, round(lon, 5), round(lat, 5))
             if key not in seen:

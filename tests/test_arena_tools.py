@@ -78,8 +78,8 @@ def test_a_style_name_cannot_leave_the_tiles_folder(tmp_path):
     styles = [{"name": "../outside"}]
     world.write_text(json.dumps({"ready_chunks": [[10, 1009, 641]], "chunk_zoom": 10, "styles": styles}))
     region = {"id": "r", "title": "R", "manifest": str(world)}
-    with pytest.raises(ValueError, match="outside its root"):
-        build.world_manifest(region, tiles)
+    skipped = build.world_manifest(region, tiles)
+    assert skipped["styles"] == [] and skipped["placeholder"] is True
     manifest = {"ready_chunks": [[10, 1009, 641]], "chunk_zoom": 10, "styles": styles, "labels_url": None}
     with pytest.raises(ValueError, match="style name"):
         build.copy_tiles(tiles, tmp_path / "dist", manifest, ROOT / "data" / "nz_mainland.geojson")

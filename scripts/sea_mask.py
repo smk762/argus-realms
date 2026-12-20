@@ -20,6 +20,7 @@ clear (skipped: the page never fetches them) or wholly opaque (drawn as they are
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -95,8 +96,11 @@ def _fetch(url: str) -> bytes:
                 data = r.read(MAX_TILE_BYTES + 1)
                 if len(data) > MAX_TILE_BYTES:
                     raise ValueError(f"tile response exceeds {MAX_TILE_BYTES} bytes: {url!r}")
+                # read(n) returns a body that was cut off as if it were whole; `length` is what never arrived.
+                if getattr(r, "length", None):
+                    raise http.client.IncompleteRead(data, r.length)
                 return data
-        except OSError as err:
+        except (OSError, http.client.IncompleteRead) as err:
             # HTTPError is an OSError. A 4xx other than 408/429 will not succeed on retry.
             if isinstance(err, urllib.error.HTTPError) and 400 <= err.code < 500 and err.code not in (408, 429):
                 raise

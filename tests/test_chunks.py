@@ -92,3 +92,14 @@ def test_at_zoom_counts_cover_split_across_finer_zooms():
     grandkids = [(12, 18, 18), (12, 19, 18), (12, 18, 19), (12, 19, 19)]  # under (11, 9, 9)
     assert at_zoom([*three, *grandkids], 10) == {(10, 4, 4)}
     assert at_zoom([*three, *grandkids[:3]], 10) == set()
+
+
+def test_a_hex_across_the_antimeridian_gets_the_chunks_it_only_clips():
+    # No centre or vertex of this hex is in 11/2047/1589, but its outline crosses that tile.
+    cell = "85eac357fffffff"
+    lngs = [lng for _, lng in h3.cell_to_boundary(cell)]
+    assert min(lngs) < 0 < max(lngs)
+    chunks = cell_chunks(cell, 11)
+    assert (11, 2047, 1589) in chunks
+    assert chunks == sorted((11, x, y) for x in (0, 1, 2047) for y in (1587, 1588, 1589))
+    assert all(0 <= x < 2**11 for _, x, _ in chunks)

@@ -1,8 +1,11 @@
 """GitHub workflows: every step's action is pinned to a commit, since a tag or branch can be repointed under us."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
@@ -46,3 +49,44 @@ def test_a_running_pages_deploy_is_not_cancelled():
     """The two sites deploy in sequence. Cancelling between them leaves them on different tile sets."""
     job = yaml.safe_load((WORKFLOWS / "pages.yml").read_text())["jobs"]["deploy"]
     assert job["concurrency"]["cancel-in-progress"] is False
+
+
+ATLAS_TILE, REALMS_TILE = "dist/static/tiles/nz/antique/5/1/2.png", "arena/dist/tiles/nz/antique/5/1/2.webp"
+
+
+@pytest.mark.parametrize(
+    ("files", "ok"),
+    [
+        ([ATLAS_TILE, REALMS_TILE], True),
+        ([ATLAS_TILE, REALMS_TILE, "dist/static/tiles/iceland/labels.geojson"], False),  # an area without a tile
+        ([ATLAS_TILE, REALMS_TILE, "arena/dist/tiles/iceland/sea-antique.png"], False),  # a region without one
+        ([REALMS_TILE], False),  # no area at all
+        ([ATLAS_TILE], False),  # no region at all
+    ],
+)
+def test_the_post_deploy_check_fails_when_there_is_no_tile_to_check(tmp_path, files, ok):
+    """Every URL answers 200 here, the site roots included, so only a missing tile can fail the step."""
+    steps = yaml.safe_load((WORKFLOWS / "pages.yml").read_text())["jobs"]["deploy"]["steps"]
+    script = next(s["run"] for s in steps if "live()" in s.get("run", ""))
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+    curl = tmp_path / "bin" / "curl"
+    curl.parent.mkdir()
+    curl.write_text('#!/bin/sh\nfor url; do :; done\necho "$url" >> urls\nprintf 200\n')
+    curl.chmod(0o755)
+    env = {
+        "PATH": f"{curl.parent}:{os.environ['PATH']}",
+        "ATLAS": "https://atlas.test",
+        "REALMS": "https://realms.test",
+    }
+    run = subprocess.run(
+        ["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert (run.returncode == 0) is ok, run.stdout + run.stderr
+    if ok:
+        urls = (tmp_path / "urls").read_text().split()
+        assert urls == [
+            "https://atlas.test/tiles/nz/antique/5/1/2.png",
+            "https://realms.test/tiles/nz/antique/5/1/2.webp",
+        ]

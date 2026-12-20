@@ -548,3 +548,24 @@ def test_the_postgres_check_accepts_any_selector_that_selects_the_db_pods():
     other = copy.deepcopy(policies)
     other["realms-db-ingress"]["podSelector"] = {"matchLabels": {"cnpg.io/cluster": "other"}}
     assert "realms-db-ingress does not select the realms-db pods" in db_ingress_problems(other)
+
+
+def test_every_database_client_verifies_the_servers_certificate():
+    """sslmode=require encrypts without checking who answers: anyone in between could collect the password."""
+    clients = 0
+    for name, tmpl in pod_specs():
+        spec = tmpl["spec"]
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            env = {e["name"]: e.get("value") for e in c.get("env") or []}
+            if "ATLAS_REALMS_DSN" not in env:
+                continue
+            clients += 1
+            dsn = dict(part.split("=", 1) for part in env["ATLAS_REALMS_DSN"].split())
+            assert dsn["sslmode"] == "verify-full", (name, c["name"])
+            folder, _, file = dsn["sslrootcert"].rpartition("/")
+            mount = next(m for m in c["volumeMounts"] if m["mountPath"] == folder)
+            assert mount["readOnly"] is True and "subPath" not in mount  # a subPath would never see a renewed CA
+            sources = next(v for v in spec["volumes"] if v["name"] == mount["name"])["projected"]["sources"]
+            # Only the certificate: the Secret holds the CA's key too.
+            assert sources == [{"secret": {"name": "realms-db-ca", "items": [{"key": "ca.crt", "path": file}]}}]
+    assert clients == 2 + 2 * len(k8s.read_regions())  # the API, the migrate job, each worker and its init container
