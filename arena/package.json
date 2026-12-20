@@ -9,6 +9,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@antithesishq/bombadil": "0.7.10",
     "playwright": "1.65.1",
     "pyodide": "314.0.8"
   }

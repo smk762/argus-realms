@@ -88,6 +88,38 @@ jobs:
       - run: npm ci --prefix arena
       - run: make arena-test
 
+  # Property tests of the arena in a browser (arena/bombadil/): Bombadil clicks around the built game at random and
+  # checks the spec in every state it reaches. Random, and new (#89), so a violation is a warning here, not a red PR;
+  # a spec that doesn't run at all still fails the job.
+  bombadil:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.5"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: arena/package-lock.json
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: arena/.cache
+          key: pyodide-wheels-${{ hashFiles('arena/package-lock.json') }}
+      - run: uv sync --locked --python 3.12 --extra server --extra dev
+      - run: npm ci --prefix arena
+      - run: |
+          set -o pipefail
+          status=0
+          make arena-bombadil 2>&1 | tee bombadil.log || status=$?
+          violated="$(sed -n 's/ was violated:$//p' bombadil.log | paste -sd ' ')"
+          [ -z "$violated" ] || { echo "::warning title=Arena property violated::$violated"; exit 0; }
+          exit "$status"
+
   # Schema and tick tests against Postgres 16 + PostGIS + h3-pg, built from db/Dockerfile.
   db:
     runs-on: ubuntu-latest
