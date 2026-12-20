@@ -13,10 +13,26 @@ NODE = shutil.which("node")
 
 
 # A `/` after one of these is a regex literal, not division (so a `}` inside it is not structural).
-_REGEX_AFTER = frozenset({
-    "return", "case", "throw", "else", "do", "typeof", "void", "delete",
-    "in", "of", "instanceof", "yield", "await", "new", "extends", "debugger",
-})
+_REGEX_AFTER = frozenset(
+    {
+        "return",
+        "case",
+        "throw",
+        "else",
+        "do",
+        "typeof",
+        "void",
+        "delete",
+        "in",
+        "of",
+        "instanceof",
+        "yield",
+        "await",
+        "new",
+        "extends",
+        "debugger",
+    }
+)
 
 
 def function_source(src: str, header: str) -> str:
@@ -381,7 +397,7 @@ def test_a_failed_area_is_framed_without_the_previous_areas_camera_limits():
 
 # Braces in strings, templates, regex and comments are not the function's braces, and neither is a `{` in the
 # signature. The old counter cut the slice at the first of those, or ran it into the next function.
-_BRACE_SAMPLE = r'''
+_BRACE_SAMPLE = r"""
 function cut(x = { a: "}" }, y = () => { return "}"; }) {
   const s = "}";
   const q = '}';
@@ -402,7 +418,7 @@ function overrun() {
   return s;
 }
 function neighbour() { return 1; }
-'''
+"""
 
 
 def _slice_between(src: str, start_at: str, end_at: str) -> str:
@@ -450,6 +466,6 @@ def test_function_source_skips_braces_in_strings_comments_templates_regex_and_si
     ):
         got = function_source(src, header)
         assert got.rstrip().endswith("}"), header
-        rest = src[src.index(got) + len(got):].lstrip()
+        rest = src[src.index(got) + len(got) :].lstrip()
         assert rest.startswith(nxt), (header, rest[:80])
         _assert_parses(got)
