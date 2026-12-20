@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from io import BytesIO
 from pathlib import Path
+from typing import IO
 
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / "var" / "tiles-areas"
@@ -41,11 +42,9 @@ def require_regions(areas: list[str]) -> None:
         sys.exit(f"arena regions with no tiles in this set: {', '.join(missing)}")
 
 
-def pack(areas: list[str], tiles: Path, out: Path, lock: Path) -> dict:
-    require_regions(areas)
-    out.mkdir(parents=True, exist_ok=True)
-    tmp = out / "tiles.tar.part"
-    with tarfile.open(tmp, "w", format=tarfile.PAX_FORMAT) as tar:
+def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
+    """The areas' public tiles as a tar that is the same, byte for byte, for the same tiles."""
+    with tarfile.open(fileobj=f, mode="w", format=tarfile.PAX_FORMAT) as tar:
 
         def add(name: str, data: bytes) -> None:  # no owner, no mtime: the same tiles make the same archive
             info = tarfile.TarInfo(name)
@@ -69,6 +68,14 @@ def pack(areas: list[str], tiles: Path, out: Path, lock: Path) -> dict:
                     sys.exit(f"{area}/{style['name']}: no tiles")
                 for p in pngs:
                     add(p.relative_to(tiles).as_posix(), p.read_bytes())
+
+
+def pack(areas: list[str], tiles: Path, out: Path, lock: Path) -> dict:
+    require_regions(areas)
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / "tiles.tar.part"
+    with tmp.open("wb") as f:
+        _write_archive(areas, tiles, f)
     sha = _sha256(tmp)
     asset = f"tiles-{sha[:12]}.tar"
     tmp.replace(out / asset)
@@ -87,6 +94,37 @@ def _matches(archive: Path, record: dict) -> bool:
     return archive.stat().st_size == record["bytes"] and _sha256(archive) == record["sha256"]
 
 
+class _Hasher(BytesIO):
+    """A file that keeps only the sha256 of what is written to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sha, self.size = hashlib.sha256(), 0
+
+    def write(self, data: bytes) -> int:
+        self.sha.update(data)
+        self.size += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self.size
+
+
+def _is_locked_set(record: dict, tiles: Path) -> bool:
+    """Whether the tiles already there are the ones the lock names: packing them again gives its archive."""
+    f = _Hasher()
+    try:
+        _write_archive(record["areas"], tiles, f)
+    except (SystemExit, OSError, ValueError, KeyError):  # an area is missing or incomplete
+        return False
+    return f.sha.hexdigest() == record["sha256"]
+
+
+def _mark(record: dict, tiles: Path) -> None:
+    for area in record["areas"]:
+        (tiles / area / ".fetched").write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+
+
 def unpack(archive: Path, record: dict, tiles: Path) -> None:
     if not _matches(archive, record):
         archive.unlink()  # a bad cached copy would be refused on every run: the next one downloads it again
@@ -103,6 +141,10 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
         sys.exit(f"{lock.name} has no tiles for: {', '.join(missing)}")
     require_regions(record["areas"])
     there = [a for a in record["areas"] if (tiles / a).exists()]
+    if there and _is_locked_set(record, tiles):  # copied from another machine, or fetched before sets were marked
+        _mark(record, tiles)
+        print(f"{tiles} already holds {record['tag']}: marked as fetched")
+        return
     if there:  # never mix two sets
         sys.exit(f"{tiles} already holds {', '.join(there)}: move it aside first")
     cache.mkdir(parents=True, exist_ok=True)
@@ -121,6 +163,7 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
         finally:
             part.unlink(missing_ok=True)
     unpack(archive, record, tiles)
+    _mark(record, tiles)
 
 
 def check_arena(dist: Path) -> None:

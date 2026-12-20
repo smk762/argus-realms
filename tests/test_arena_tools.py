@@ -49,6 +49,62 @@ def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
             build.check_not_found(bad)
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        '<script data-x="1" data-src="a">alert(1)</script>',  # data-src loads nothing
+        '<script src="a.js">alert(1)</script>',
+        '<script src="">alert(1)</script>',
+        "<SCRIPT>alert(1)</SCRIPT>",
+    ],
+)
+def test_an_inline_script_fails_the_build_however_it_is_dressed(script):
+    for name, check in (("index.html", build.check_page), ("404.html", build.check_not_found)):
+        page = (ROOT / "arena" / "src" / name).read_text()
+        check(page.replace("</head>", '<script type="module" src="a.js"></script></head>'))
+        with pytest.raises(SystemExit, match="inline"):
+            check(page.replace("</head>", f"{script}</head>"))
+
+
+# -- path names from the manifests -----------------------------------------------------------------
+
+
+def test_a_style_name_cannot_leave_the_tiles_folder(tmp_path):
+    tiles = tmp_path / "tiles"
+    tiles.mkdir()
+    _png(tmp_path / "outside" / "0" / "0" / "0.png")
+    (tiles / "manifest.json").write_text(json.dumps({"styles": [{"name": "../outside"}]}))
+    world = tmp_path / "world.json"
+    styles = [{"name": "../outside"}]
+    world.write_text(json.dumps({"ready_chunks": [[10, 1009, 641]], "chunk_zoom": 10, "styles": styles}))
+    region = {"id": "r", "title": "R", "manifest": str(world)}
+    skipped = build.world_manifest(region, tiles)
+    assert skipped["styles"] == [] and skipped["placeholder"] is True
+    manifest = {"ready_chunks": [[10, 1009, 641]], "chunk_zoom": 10, "styles": styles, "labels_url": None}
+    with pytest.raises(ValueError, match="style name"):
+        build.copy_tiles(tiles, tmp_path / "dist", manifest, ROOT / "data" / "nz_mainland.geojson")
+
+
+def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
+    def python_zip(dest, regions):
+        dest.mkdir()
+        (dest / "z.zip").write_text("")
+        return "z.zip"
+
+    region = {**build.load_index()[0], "id": "../escaped"}
+    monkeypatch.setattr(build, "load_index", lambda: [region])
+    monkeypatch.setattr(build, "add_chat", lambda chat: None)
+    monkeypatch.setattr(build, "version_assets", lambda out: None)
+    monkeypatch.setattr(build, "copy_pyodide", lambda dest: dest.mkdir() or [])
+    monkeypatch.setattr(build, "PYODIDE_CORE", ())
+    monkeypatch.setattr(build, "python_zip", python_zip)
+    monkeypatch.setattr(build, "headers", lambda: "")
+    monkeypatch.setattr(build, "add_fog", lambda out, manifest: None)
+    with pytest.raises(ValueError, match="region id"):
+        build.build(tmp_path / "dist", use_tiles=False)
+    assert not (tmp_path / "dist" / "escaped.json").exists()
+
+
 # -- sea_fog ---------------------------------------------------------------------------------------
 
 

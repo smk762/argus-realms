@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -146,19 +147,34 @@ def test_a_game_that_is_never_built_costs_the_client_none_of_its_games(client, m
     assert client.get(f"/api/solo/{first}/state").status_code == 404  # one slot: the new game took the old one's
 
 
-def test_world_health_is_alive_while_starting_but_not_ready(monkeypatch):
-    """`?checks=0` is the liveness probe: a region still migrating must not get the API restarted."""
+def test_world_health_is_starting_until_every_region_is_ready_then_only_degraded(monkeypatch):
+    """503 only until the regions are prepared: after that a database restart must not take the API out of service."""
     import atlas_realms.api as api
 
-    def unreachable(region):
-        raise ConnectionError("not yet")
+    up = {"cook-strait"}
 
-    monkeypatch.setattr(api, "region_ready", unreachable)
-    client = TestClient(api.create_world_app(["cook-strait"]))  # no `with`: the readiness watcher never runs
-    r = client.get("/health")
-    assert r.status_code == 503 and r.json()["status"] == "starting"
-    r = client.get("/health?checks=0")
-    assert r.status_code == 200 and r.json()["status"] == "starting"
+    def region_ready(region):
+        if region not in up:
+            raise ConnectionError("host=db password=hunter2")
+        return True
+
+    monkeypatch.setattr(api, "region_ready", region_ready)
+    monkeypatch.setattr(api, "READY_POLL", 0.02)
+    with TestClient(api.create_world_app(["cook-strait", "iceland"])) as client:
+        r = client.get("/health")
+        assert r.status_code == 503 and r.json()["status"] == "starting"
+        assert r.json()["regions"] == ["cook-strait", "iceland"]
+        up.add("iceland")
+        deadline = time.monotonic() + 5
+        while client.get("/health?checks=0").status_code != 200 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        up.discard("iceland")
+        r = client.get("/health")
+        assert r.status_code == 200 and r.json()["status"] == "degraded"
+        checks = r.json()["checks"]
+        assert checks["cook-strait"]["ok"] and not checks["iceland"]["ok"]
+        assert "hunter2" not in r.text
+        assert client.get("/health?checks=0").json()["checks"] == {}
 
 
 def test_odds_route(client):

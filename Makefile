@@ -3,7 +3,7 @@ UV ?= uv
 TEST_DSN ?= postgresql://atlas:atlas@127.0.0.1:5433/postgres
 
 .PHONY: help install lint format test test-db check static-check atlas-docs bake-plans sim db-up db-down migrate tick tiles static static-build sea-masks preview clean \
-	tiles-pack tiles-fetch arena arena-check arena-painted arena-test arena-dev arena-tiles-test \
+	tiles-pack tiles-fetch arena arena-check arena-painted arena-test arena-dev arena-tiles-test arena-bombadil \
 	k8s-regions k8s-images k8s-up k8s-deploy k8s-smoke k8s-down
 
 help:  ## Show this help
@@ -89,7 +89,10 @@ sea-masks: static  ## Remake data/masks (where painted sea may show) from the Op
 	$(foreach a,$(AREAS),$(UV) run scripts/sea_mask.py --tiles dist/static/tiles --area $(a) --out data/masks &&) true
 	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
-preview: tiles  ## Solo arena in the browser at http://127.0.0.1:8110
+# Needs Cook Strait only: exported from its bake every time, except that a downloaded set (make tiles-fetch) is served as
+# it is, so an unfinished bake can't replace it. `make tiles AREAS=cook-strait` replaces it on purpose.
+preview:  ## Solo arena in the browser at http://127.0.0.1:8110
+	@t=var/tiles-areas/cook-strait; if [ ! -f $$t/manifest.json ] || { [ ! -f $$t/.fetched ] && [ -d "$(MAPS)/areas/cook-strait" ]; }; then $(MAKE) -f $(firstword $(MAKEFILE_LIST)) tiles AREAS=cook-strait; fi
 	$(UV) run --no-sync python -m atlas_realms.api --tiles var/tiles-areas/cook-strait --port 8110
 
 # The browser arena (arena/): the solo game in Pyodide, a static site, one map per region in arena/regions.json.
@@ -113,6 +116,10 @@ arena-test:  ## Build the arena without tiles; parity test (Pyodide vs CPython) 
 arena-tiles-test: arena  ## Painted tiles load from a server without range support, like Pages (Playwright, local)
 	cd arena && node test/tiles.mjs
 
+arena-bombadil:  ## Property tests: a browser clicks around the arena at random (needs Chrome or Chromium; TIME_LIMIT=3m)
+	$(UV) run --no-sync python arena/build.py
+	arena/bombadil/run.sh
+
 arena-dev: arena  ## Build and serve the arena on http://127.0.0.1:8120 (static, with the CSP from _headers)
 	node arena/scripts/serve.mjs arena/dist 8120
 
@@ -124,10 +131,13 @@ K8S_VERSION ?= $(or $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/
 k8s-regions:  ## Regenerate deploy/k8s/overlays/dev/regions.yaml from its regions.txt (commit both)
 	$(UV) run --no-sync python scripts/k8s.py regions
 
-k8s-images:  ## Build the app and Postgres images, tag them by image id and pin them in var/k8s/
-	docker build -q --build-arg VERSION=$(K8S_VERSION) -t atlas-realms:build .
+# APP_REF=ghcr.io/smk762/argus-realms:<version> runs that release's image instead of building this checkout's.
+APP_REF ?=
+
+k8s-images:  ## Build the app and Postgres images, tag them by image id and pin them in var/k8s/ (APP_REF=<image>: pull the app)
+	$(if $(APP_REF),docker pull -q $(APP_REF),docker build -q --build-arg VERSION=$(K8S_VERSION) -t atlas-realms:build .)
 	docker build -q -t atlas-realms-db:build db/cnpg
-	$(UV) run --no-sync python scripts/k8s.py pin
+	$(UV) run --no-sync python scripts/k8s.py pin $(if $(APP_REF),--app $(APP_REF),)
 
 k8s-up: k8s-images  ## Create a k3d cluster (if needed), import the images, deploy, wait for every rollout
 	k3d cluster get $(K8S_CLUSTER) >/dev/null 2>&1 || k3d cluster create $(K8S_CLUSTER) --agents 0 --no-lb --k3s-arg '--disable=traefik@server:0' --wait

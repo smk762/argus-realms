@@ -105,7 +105,8 @@ def serve(
 
     One failed attempt does not end a looping worker: the error is logged, a dead connection is replaced, and the
     next boundary tries again. The heartbeat is touched after every attempt, including a failed one, so a liveness
-    probe still sees a worker that is retrying. A single tick (no `loop`) still raises, for cron.
+    probe still sees a worker that is retrying. A failure to touch it is logged and does not end the worker or
+    replace the tick error. A single tick (no `loop`) still raises, for cron.
     """
     conn = connect_db()
     try:
@@ -132,7 +133,11 @@ def serve(
                         conn = None
             finally:
                 if heartbeat is not None:
-                    heartbeat.touch()
+                    try:
+                        heartbeat.touch()
+                    except Exception as exc:
+                        # A missing or read-only heartbeat path must not replace the tick error or end the loop.
+                        log.warning("heartbeat_touch_failed", error=str(exc))
             if not loop:
                 return
             sleep(period - time.time() % period)

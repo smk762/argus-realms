@@ -415,7 +415,7 @@ def test_repair_costs_per_hp_and_stops_at_what_you_can_afford():
     city.owner_id, city.owner_since_tick, city.garrison_hp = 1, 0, 20
     w.users[1].treasury = 10 * DEFAULT.fee_repair + 7
     out = step(w, [repair(1, RING1[0])])
-    assert out.order_results[70] == "repaired 10 of 30 HP"
+    assert out.order_results[70] == "ok: repaired 10 of 30 HP"
     assert out.world.hexes[RING1[0]].garrison_hp == 30
     assert [(e.amount, e.reason) for e in out.ledger if e.reason == "repair"] == [(-10 * DEFAULT.fee_repair, "repair")]
     out.world.users[1].treasury = 10**6

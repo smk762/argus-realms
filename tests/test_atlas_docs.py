@@ -512,3 +512,17 @@ def test_an_external_link_escapes_its_text_and_takes_only_https() -> None:
     for bad in ("javascript:alert(1)", "data:text/html,x", "http://pypi.org/"):
         with pytest.raises(ValueError, match="not an https link"):
             ad.external(bad, "x")
+
+
+def test_no_child_process_is_waited_on_for_ever(monkeypatch, tmp_path):
+    """A stalled uvx download or a git lock ends the import with an error instead of hanging it."""
+    waits = []
+
+    def run(cmd, **kw):
+        waits.append((cmd[0], kw.get("timeout")))
+        return subprocess.CompletedProcess(cmd, 0, stdout="0.5.0\n" if kw.get("text") else b"")
+
+    monkeypatch.setattr(ad.subprocess, "run", run)
+    assert ad.atlas_version(tmp_path, "a" * 40) == "0.5.0"
+    assert [c for c, _ in waits] == ["git", "uvx", "git"]
+    assert all(t for _, t in waits), waits

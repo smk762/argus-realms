@@ -29,7 +29,7 @@ isn't hosted yet.
 | `var/maps/` | ~1.5 GB | argus-atlas chunk archives, `areas/<area>/<style>/<job>/` for every area: Atlas and the arena use the same bakes |
 | `var/tiles-areas/` | ~510 MB | Tiles exported from `var/maps/areas` (`make tiles`), one folder per area; the arena's regions point here too |
 
-The bakes are the expensive part, because each chunk is a GPU painting. Copy `var/maps/` rather than re-baking whenever you can; `var/tiles-areas/` can be re-exported from it on any machine. A `var/maps/<style>/` or `var/tiles/` left from before the shared layout is no longer read.
+The bakes are the expensive part, because each chunk is a GPU painting. Copy `var/maps/` rather than re-baking whenever you can; `var/tiles-areas/` can be re-exported from it on any machine. After copying `var/tiles-areas/`, run `make tiles-fetch`: when the copy is the published set, it downloads nothing and marks each area with a `.fetched` file, so that `make preview` serves it as it is instead of exporting a local bake over it. `make tiles` replaces a marked set and takes the mark away. A `var/maps/<style>/` or `var/tiles/` left from before the shared layout is no longer read.
 
 ## 3. Baking new areas or styles (GPU)
 
@@ -46,7 +46,7 @@ Bakes run the argus-atlas Docker image on the GPU host. They need ComfyUI answer
 
    Queueing needs the broker in `admission: enforce`; in `observe` iris grants every lease at once, and the runner warns. Without iris, run a plan directly (`bash bakes/<area>.sh`) when the GPU is idle.
 4. **New styles:** a style is an argus-atlas recipe in `$ATLAS_HOST/recipes/`. The seven presets are antique, tolkien, imhof, watercolor, cyberpunk, minecraft and pixel. A new theme is a new recipe; keep `"z_factor": "auto"` and `"vertical_exaggeration": 1` as the other recipes do.
-5. **argus-atlas version:** the bakes use the image built at the docs' commit (§5); this repo's pip pin (`argus-atlas>=0.4.1,<0.5`, for chunk addressing in the game, from the light `argus_atlas.addressing`) is separate. Chunks of different reliefs or builds can't be neighbours, so every area and style is baked with one build.
+5. **argus-atlas version:** the bakes use the image built at the docs' commit (§5); this repo's pip pin (`argus-atlas>=0.6,<0.7`, for chunk addressing in the game, from the light `argus_atlas.addressing`) is separate. Chunks of different reliefs or builds can't be neighbours, so every area and style is baked with one build.
 
 ## 4. Adding an area to Atlas
 
@@ -147,7 +147,8 @@ make k8s-down    # remove the cluster, and the database with it
 `make k8s-images` tags each image with its own image id (`atlas-realms:<12 hex>`) and writes `var/k8s/`, an overlay
 that pins those tags. The committed manifests only hold the placeholders `atlas-realms:unpinned` and
 `atlas-realms-db:unpinned`, so applying `overlays/dev` directly fails to pull. That is deliberate: nothing runs a
-floating tag. CloudNativePG itself is pinned by version and by the sha256 of its release manifest (`scripts/k8s.py`).
+floating tag. To run a release instead of this checkout, `make k8s-up APP_REF=ghcr.io/smk762/argus-realms:0.3.0` pulls
+the app image that the release workflow published and builds only the Postgres one. CloudNativePG itself is pinned by version and by the sha256 of its release manifest (`scripts/k8s.py`).
 
 ### Why one worker per region
 
@@ -213,9 +214,8 @@ the database check. The liveness probe is a TCP check, because `/health` is 503 
 A worker touches a heartbeat file after every tick attempt, and its liveness probe restarts it after five minutes
 without one.
 
-`/health` is written by hand for now. argus-atlas 0.5 pins `argus-cortex<0.15`, which has no
-`argus_cortex.service.install_health`. Switch to `install_health` once argus-atlas 0.6 (cortex 0.16) is released;
-the route carries a `nosemgrep: handrolled-health` comment that says so.
+The route is `argus_cortex.service.install_health`, the one every Argus service uses. `starting` is 503 with
+`?checks=0` too, and a region's check is cached for 10 seconds.
 
 ### CI
 
