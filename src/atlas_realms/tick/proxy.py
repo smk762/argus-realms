@@ -7,6 +7,7 @@ to this proxy. It accepts CONNECT to the relays in `tick.beacon.RELAYS` on port
 443, and nothing else. The proxy process has no database password.
 """
 
+import contextlib
 import selectors
 import socket
 import urllib.parse
@@ -63,7 +64,13 @@ class Handler(StreamRequestHandler):
             self._send(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
         self._send(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        rest = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
         with upstream:
+            if rest:
+                try:
+                    upstream.sendall(rest)
+                except OSError:
+                    return
             _tunnel(self.request, upstream)
 
     def _read_head(self) -> bytes:
@@ -97,7 +104,16 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
                 except OSError:
                     return
                 if not data:
-                    return
+                    # EOF is a half-close: stop reading this side, keep relaying the other.
+                    with contextlib.suppress(KeyError, ValueError):
+                        sel.unregister(key.fileobj)
+                    try:
+                        pair[key.fileobj].shutdown(socket.SHUT_WR)
+                    except OSError:
+                        return
+                    if not sel.get_map():
+                        return
+                    continue
                 try:
                     pair[key.fileobj].sendall(data)
                 except OSError:
