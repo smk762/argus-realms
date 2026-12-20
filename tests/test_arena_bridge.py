@@ -217,3 +217,17 @@ def test_a_region_path_outside_the_root_is_refused(tmp_path, key):
         index.write_text(json.dumps({"regions": [{**region, key: outside}]}))
         with pytest.raises(ValueError, match="outside"):
             load_regions(index, root)
+
+
+@pytest.mark.parametrize("key", ["manifest", "outline"])
+@pytest.mark.parametrize("rel", [".", "", "x.json\\..\\..\\x.json"])
+def test_a_region_path_that_safe_join_refuses_is_refused(tmp_path, key, rel):
+    """`.` and `` resolve to the root, which `_under` used to accept; a backslash is a Windows separator."""
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "x.json").write_text("{}")
+    region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [{**region, key: rel}]}))
+    with pytest.raises(ValueError, match="outside"):
+        load_regions(index, root)
