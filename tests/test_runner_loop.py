@@ -130,9 +130,7 @@ def test_a_loop_retries_when_connect_and_migrate_fail_at_startup(
     assert conns[0].closed
 
 
-def test_a_loop_retries_when_the_first_migration_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_a_loop_retries_when_the_first_migration_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A migrate error that leaves the connection usable is still just one failed attempt."""
     conn = _Conn()
     migrates = {"n": 0}
@@ -157,9 +155,7 @@ def test_a_loop_retries_when_the_first_migration_fails(
     assert (tmp_path / "heartbeat").exists()
 
 
-def test_one_tick_still_raises_when_startup_connect_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_one_tick_still_raises_when_startup_connect_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def connect(dsn: str | None = None) -> _Conn:
         raise psycopg.OperationalError("connection refused")
 
