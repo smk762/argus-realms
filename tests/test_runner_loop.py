@@ -77,9 +77,7 @@ def _warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return logged
 
 
-def test_a_heartbeat_touch_failure_does_not_stop_the_loop(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_a_heartbeat_touch_failure_does_not_stop_the_loop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen = 0
 
     def run_once(_conn: _Conn, **_kw: object) -> None:
