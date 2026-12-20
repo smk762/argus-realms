@@ -323,6 +323,7 @@ make install && npm ci --prefix arena
 make arena                  # build arena/dist (painted tiles from var/tiles-areas when it exists)
 make arena-dev              # build and serve on http://127.0.0.1:8120 with the _headers CSP
 make arena-test             # build without tiles + the parity test (in `make check` and CI)
+make arena-bombadil         # build without tiles + property tests: random play in a browser (CI: a warning, not a gate)
 node arena/test/playtest.mjs http://127.0.0.1:8120/ review   # Playwright play-test, local only
 ```
 

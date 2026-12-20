@@ -3,7 +3,7 @@ UV ?= uv
 TEST_DSN ?= postgresql://atlas:atlas@127.0.0.1:5433/postgres
 
 .PHONY: help install lint format test test-db check static-check atlas-docs bake-plans sim db-up db-down migrate tick tiles static static-build sea-masks preview clean \
-	tiles-pack tiles-fetch arena arena-check arena-painted arena-test arena-dev arena-tiles-test \
+	tiles-pack tiles-fetch arena arena-check arena-painted arena-test arena-dev arena-tiles-test arena-bombadil \
 	k8s-regions k8s-images k8s-up k8s-deploy k8s-smoke k8s-down
 
 help:  ## Show this help
@@ -115,6 +115,10 @@ arena-test:  ## Build the arena without tiles; parity test (Pyodide vs CPython) 
 
 arena-tiles-test: arena  ## Painted tiles load from a server without range support, like Pages (Playwright, local)
 	cd arena && node test/tiles.mjs
+
+arena-bombadil:  ## Property tests: a browser clicks around the arena at random (needs Chrome or Chromium; TIME_LIMIT=3m)
+	$(UV) run --no-sync python arena/build.py
+	arena/bombadil/run.sh
 
 arena-dev: arena  ## Build and serve the arena on http://127.0.0.1:8120 (static, with the CSP from _headers)
 	node arena/scripts/serve.mjs arena/dist 8120
