@@ -113,17 +113,23 @@ def serve(
             migrate(conn)
         while True:
             try:
+                if conn is None:
+                    conn = connect_db()
                 run(conn)
             except Exception as exc:
                 log.exception("tick_failed")
                 if not loop:
                     raise
-                if _connection_lost(conn, exc):
+                if conn is not None and _connection_lost(conn, exc):
                     try:
                         conn.close()
                     except Exception:
                         log.warning("tick_close_failed")
-                    conn = connect_db()
+                    try:
+                        conn = connect_db()
+                    except Exception:
+                        log.exception("tick_reconnect_failed")
+                        conn = None
             finally:
                 if heartbeat is not None:
                     heartbeat.touch()
@@ -131,10 +137,11 @@ def serve(
                 return
             sleep(period - time.time() % period)
     finally:
-        try:
-            conn.close()
-        except Exception:
-            log.warning("tick_close_failed")
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                log.warning("tick_close_failed")
 
 
 def main() -> None:
