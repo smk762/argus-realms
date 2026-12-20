@@ -1461,7 +1461,7 @@ function openHire(bot) {
   $("hire-title").textContent = `Hire ${names.get(bot)}`;
   const hunting = st.contracts.find((c) => c.bot === bot && c.status === "active" && c.kind === "merc" && c.target === st.you);
   $("hire-note").textContent = hunting
-    ? `${names.get(bot)} is hunting you for ${names.get(hunting.hirer)}. Offer ${(2 * hunting.price).toFixed(1)} coins and it switches sides.`
+    ? `${names.get(bot)} is hunting you for ${names.get(hunting.hirer)}. Offer ${(2 * hunting.price).toFixed(1)} coins and it switches sides now.`
     : info.free_in ? `Busy for ${duration(info.free_in)}: a mercenary or guard job would queue. Protection starts now.`
     : "Free now.";
   $("hire-factor").textContent = st.price_factor;
@@ -1493,9 +1493,11 @@ function openHire(bot) {
     b.disabled = me.treasury < price;
     if (b.disabled) b.title = "Not enough coins";
     b.onclick = () => {
-      const payload = { bot, kind, ...when(), max_price: price }; // the engine refuses it if the price has moved
+      const buyOff = hunting && kind === "merc";
+      // Only a hire that starts now breaks the hunt, so a buy-off ignores the Start field.
+      const payload = { bot, kind, ...(buyOff ? {} : when()), max_price: price }; // the engine refuses it if the price has moved
       if (kind === "merc" && target.value) payload.target = Number(target.value);
-      if (hunting && kind === "merc") payload.offer = price;
+      if (buyOff) payload.offer = price;
       order("hire", payload);
       $("hire").close();
     };

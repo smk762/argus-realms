@@ -121,3 +121,21 @@ def test_remote_tiles_must_be_https_or_a_local_worker(url: str) -> None:
     with pytest.raises(SystemExit):
         bs.origin(url)
     assert bs.origin("http://127.0.0.1:8787/aus") == "http://127.0.0.1:8787"
+
+
+def test_a_style_that_mixes_in_chunks_of_an_unknown_build_is_refused(tmp_path: Path) -> None:
+    from atlas_realms.tiles import bake_summary
+
+    commit = "a" * 40
+    record = {"atlas": {"commit": commit, "version": "0.4.1"}}
+    known = {"bake": {"params": {}}, "generator": {"version": "0.4.1", "commit": commit}}
+    manifest = tmp_path / "x" / "manifest.json"
+    manifest.parent.mkdir()
+
+    def check(jobs: list[dict]) -> None:
+        manifest.write_text(json.dumps({"styles": [{"name": "antique", "bake": bake_summary(jobs)}]}))
+        bs.check_sync(tmp_path, record, [{"id": "x"}])
+
+    check([known])
+    with pytest.raises(SystemExit, match="recorded no commit"):
+        check([known, {"bake": {"params": {}}}])

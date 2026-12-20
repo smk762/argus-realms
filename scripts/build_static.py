@@ -345,7 +345,10 @@ def check_sync(tiles: Path, record: dict, areas: list[dict]) -> None:
         if not bakes:
             sys.exit(f"{area['id']}: no public styles to publish (every bake is patron-only)")
         for name, b in bakes.items():
-            builds[f"{area['id']}/{name}"] = (b or {}).get("atlas") or [{}]
+            seen = (b or {}).get("atlas") or []
+            if not seen or b.get("unrecorded"):
+                seen = [*seen, {}]  # a chunk with no recorded build can't be shown to match the docs
+            builds[f"{area['id']}/{name}"] = seen
     try:
         atlas_docs.check_bakes(record, builds)
     except atlas_docs.DocsError as exc:
