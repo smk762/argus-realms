@@ -166,3 +166,12 @@ def test_the_deploy_docs_record_the_version_query():
     # docs/deploy.md section 9, not the ADR: an accepted ADR only changes its status.
     text = Path(__file__).resolve().parents[1].joinpath("docs/deploy.md").read_text()
     assert "?v=" in text and "cacheUrl" in text
+
+
+def test_labels_merge_keeps_a_name_that_is_a_list_or_an_object_once():
+    def feature(name):
+        return {"properties": {"name": name}, "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}}
+
+    names = [["Aoraki", "Mount Cook"], {"en": "Mount Cook", "mi": "Aoraki"}]
+    merged = merge_labels([{"features": [feature(n) for n in [*names, *names, "Bay"]]}])
+    assert [f["properties"]["name"] for f in merged["features"]] == [*names, "Bay"]

@@ -93,6 +93,14 @@ def test_a_single_quoted_or_bare_stylesheet_rel_is_not_skipped() -> None:
     assert scan("<link rel='preconnect' href='https://cdn.example'>") == []
 
 
+@pytest.mark.parametrize("value", ["", " ", "sha256-", "md5-abc=", "abc"])
+def test_an_empty_or_malformed_integrity_is_no_protection(value: str) -> None:
+    script = f'<script src="https://cdn.example/x.js" integrity="{value}"></script>'
+    assert bs.off_origin_without_integrity(script) == [script.removesuffix("</script>")]
+    for good in ("sha256-abc=", "sha384-a+/b", "md5-abc= sha512-abc=="):
+        assert bs.off_origin_without_integrity(script.replace(f'"{value}"', f'"{good}"')) == []
+
+
 def test_a_remote_area_needs_no_export_and_its_tile_server_joins_connect_src(tmp_path: Path) -> None:
     record = {"atlas": {"commit": "a" * 40, "version": "0.3.1"}}
     aus = next(a for a in bs.AREA_INFO if a.get("remote"))

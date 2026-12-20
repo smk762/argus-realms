@@ -113,7 +113,10 @@ def merge_labels(collections: list[dict]) -> dict:
             props = f.get("properties") or {}
             if not isinstance(props, dict):
                 props = {}
-            key = (props.get("name"), round(lon, 5), round(lat, 5))
+            name = props.get("name")
+            if isinstance(name, list | dict):  # JSON's unhashable types, e.g. one name per language
+                name = json.dumps(name, sort_keys=True)
+            key = (name, round(lon, 5), round(lat, 5))
             if key not in seen:
                 seen.add(key)
                 features.append({**f, "properties": props})
