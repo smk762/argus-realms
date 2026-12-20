@@ -190,7 +190,8 @@ kubectl -n realms create secret generic realms-db-app --type=kubernetes.io/basic
 ```
 
 The pods read it as `PGUSER` and `PGPASSWORD`. `ATLAS_REALMS_DSN` only names the host
-(`host=realms-db-rw port=5432 sslmode=require`), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
+(`host=realms-db-rw port=5432 sslmode=verify-full`, with `sslrootcert` pointing at the CA certificate mounted from
+CloudNativePG's Secret `realms-db-ca`, never its key), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
 so the password never sits in a connection string.
 
 ### Network
