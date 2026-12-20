@@ -79,3 +79,7 @@ def test_preview_needs_only_cook_strait(tmp_path: Path) -> None:
     r = preview()
     assert r.returncode == 0, r.stderr
     assert "atlas_realms.api" in r.stdout and "atlas_realms.tiles" not in r.stdout
+
+    # The mark alone, left by `rm -rf cook-strait/*`, is not a tile set.
+    (tiles / "manifest.json").unlink()
+    assert "atlas_realms.tiles" in preview().stdout
