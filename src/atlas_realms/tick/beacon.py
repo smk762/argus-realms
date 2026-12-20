@@ -8,6 +8,7 @@ the runner skips the tick; the orders stay pending for the next one.
 
 import http.client
 import json
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -26,13 +27,40 @@ RELAYS = (
     "https://drand.cloudflare.com",
 )
 WAIT = 10.0  # seconds past the round's publish time before giving up
-TIMEOUT = 3.0  # per request
+TIMEOUT = 3.0  # per socket operation
+TOTAL = 5.0  # per relay, from the name lookup to the last byte: a reply that trickles in never trips TIMEOUT
 USER_AGENT = "atlas-realms-tick"
 MAX_BODY = 1 << 20  # bytes; a beacon reply is a few hundred, so a bigger body is a misbehaving relay
 
 
 class BeaconUnavailable(RuntimeError):
     pass
+
+
+def _read(req: urllib.request.Request) -> bytes:
+    """The reply's body, at most `MAX_BODY` + 1 bytes of it, or TimeoutError once `TOTAL` seconds have gone.
+
+    Neither urllib nor the name lookup has a limit on the whole exchange, so it runs on a thread of its own, which is
+    left behind when the time is up. A daemon thread doesn't keep the worker from exiting, and the proxy ends its
+    connection (`tick.proxy.MAX_TUNNEL`).
+    """
+    out: list[bytes | Exception] = []
+
+    def run() -> None:
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                out.append(resp.read(MAX_BODY + 1))
+        except Exception as e:  # noqa: BLE001 - raised again by the caller's thread
+            out.append(e)
+
+    thread = threading.Thread(target=run, name="beacon-fetch", daemon=True)
+    thread.start()
+    thread.join(TOTAL)
+    if not out:
+        raise TimeoutError(f"no whole reply within {TOTAL} s")
+    if isinstance(out[0], Exception):
+        raise out[0]
+    return out[0]
 
 
 def fetch(r: int, relay: str) -> Beacon | None:
@@ -42,8 +70,7 @@ def fetch(r: int, relay: str) -> Beacon | None:
         raise ValueError(f"refusing a non-http(s) relay: {relay!r}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read(MAX_BODY + 1)  # the timeout bounds each socket read, not the whole transfer
+        raw = _read(req)
         if len(raw) > MAX_BODY:
             raise ValueError(f"reply over {MAX_BODY} bytes")
         body = json.loads(raw)

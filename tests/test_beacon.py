@@ -208,3 +208,46 @@ def _ask_proxy(port: int, request: bytes) -> bytes:
         sock.connect(("127.0.0.1", port))
         sock.sendall(request)
         return sock.recv(200)
+
+
+@pytest.mark.parametrize("trickle", [b"HTTP/1.1 200 OK\r\nX-Slow: ", b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n"])
+def test_a_relay_that_trickles_its_reply_is_dropped_for_the_next_one(monkeypatch, trickle):
+    """Headers or body, a byte now and then: no single read times out, so only the total limit ends it."""
+    import json
+    import socket
+    import threading
+    import time
+
+    good = json.dumps({"round": ROUND, "signature": SIGNATURE.hex(), "randomness": RANDOMNESS}).encode()
+    done = threading.Event()
+
+    def serve(server: socket.socket, slow: bool) -> None:
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            if not slow:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(good) + good)
+                return
+            conn.sendall(trickle)
+            while not done.wait(0.05):
+                try:
+                    conn.sendall(b"x")
+                except OSError:
+                    return
+
+    servers = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+    for s, slow in zip(servers, (True, False), strict=True):
+        threading.Thread(target=serve, args=(s, slow), daemon=True).start()
+    monkeypatch.setattr(tb, "RELAYS", tuple(f"http://127.0.0.1:{s.getsockname()[1]}" for s in servers))
+    monkeypatch.setattr(tb, "TIMEOUT", 0.3)
+    monkeypatch.setattr(tb, "TOTAL", 0.5, raising=False)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    started = time.monotonic()
+    threading.Timer(5, done.set).start()  # ends the test on a tree without the limit
+    try:
+        assert tb.next_beacon(PUBLISHED - 1) == Beacon(ROUND, SIGNATURE)
+        assert time.monotonic() - started < 4
+    finally:
+        done.set()
+        for s in servers:
+            s.close()

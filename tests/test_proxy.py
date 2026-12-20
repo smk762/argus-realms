@@ -220,3 +220,18 @@ def test_full_duplex_connect_does_not_deadlock_the_relay(monkeypatch):
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=2)
+
+
+def test_a_tunnel_that_is_never_idle_still_ends(monkeypatch):
+    """The peer sends a byte now and then, so an idle timer would start again each time."""
+    monkeypatch.setattr(proxy, "MAX_TUNNEL", 0.3, raising=False)
+    client, client_end = socket.socketpair()
+    upstream_end, upstream = socket.socketpair()
+    with client, client_end, upstream_end, upstream:
+        thread = threading.Thread(target=proxy._tunnel, args=(client_end, upstream_end), daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 2
+        while thread.is_alive() and time.monotonic() < deadline:
+            upstream.send(b"x")
+            thread.join(0.05)
+        assert not thread.is_alive()

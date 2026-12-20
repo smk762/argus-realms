@@ -29,7 +29,7 @@ isn't hosted yet.
 | `var/maps/` | ~1.5 GB | argus-atlas chunk archives, `areas/<area>/<style>/<job>/` for every area: Atlas and the arena use the same bakes |
 | `var/tiles-areas/` | ~510 MB | Tiles exported from `var/maps/areas` (`make tiles`), one folder per area; the arena's regions point here too |
 
-The bakes are the expensive part, because each chunk is a GPU painting. Copy `var/maps/` rather than re-baking whenever you can; `var/tiles-areas/` can be re-exported from it on any machine. A `var/maps/<style>/` or `var/tiles/` left from before the shared layout is no longer read.
+The bakes are the expensive part, because each chunk is a GPU painting. Copy `var/maps/` rather than re-baking whenever you can; `var/tiles-areas/` can be re-exported from it on any machine. After copying `var/tiles-areas/`, run `make tiles-fetch`: when the copy is the published set, it downloads nothing and marks each area with a `.fetched` file, so that `make preview` serves it as it is instead of exporting a local bake over it. `make tiles` replaces a marked set and takes the mark away. A `var/maps/<style>/` or `var/tiles/` left from before the shared layout is no longer read.
 
 ## 3. Baking new areas or styles (GPU)
 

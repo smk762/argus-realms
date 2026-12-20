@@ -9,6 +9,7 @@ to this proxy. It accepts CONNECT to the relays in `tick.beacon.RELAYS` on port
 
 import selectors
 import socket
+import time
 import urllib.parse
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 
@@ -16,6 +17,7 @@ from atlas_realms.tick.beacon import RELAYS
 
 PORT = 8112
 MAX_HEAD = 4096
+MAX_TUNNEL = 15.0  # seconds a tunnel may live, busy or not: one beacon request takes at most `tick.beacon.TOTAL`
 
 
 def relay_hosts() -> frozenset[str]:
@@ -139,6 +141,7 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
         shut.add(sock)
         return True
 
+    deadline = time.monotonic() + MAX_TUNNEL
     with selectors.DefaultSelector() as sel:
         for sock in pair:
             watch(sock)
@@ -146,8 +149,11 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
             # A single EOF is a half-close: keep relaying the other direction until it ends too.
             if len(closed) == len(pair) and not any(pending.values()):
                 return
+            left = deadline - time.monotonic()
+            if left <= 0:  # a peer that keeps sending a byte now and then is never idle
+                return
             try:
-                events = sel.select(timeout=60)
+                events = sel.select(timeout=left)
             except OSError:
                 return
             if not events:
