@@ -126,12 +126,49 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
 
 
+class _NotFoundMarks(HTMLParser):
+    """Quote style, attribute order and case are all valid HTML. A literal `rel="canonical"` (or
+    `name="robots" content="noindex"`) misses them, so a 404 can claim the home page as canonical or a valid
+    noindex is rejected."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.canonical = False
+        self.noindex = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            # rel is a token list (`rel="icon canonical"` is still a canonical link).
+            if name == "rel" and "canonical" in (value or "").lower().split():
+                self.canonical = True
+        if tag != "meta":
+            return
+        names = [value.lower() for name, value in attrs if name == "name" and value]
+        if "robots" not in names:
+            return
+        for name, value in attrs:
+            if name == "content" and value and _robots_noindex(value):
+                self.noindex = True
+
+
+def _robots_noindex(content: str) -> bool:
+    """True when a robots content value includes the noindex directive (comma-separated, any case)."""
+    for part in content.lower().split(","):
+        part = part.strip()
+        if part == "noindex" or part.startswith("noindex "):
+            return True
+    return False
+
+
 def check_not_found(html: str) -> None:
     """arena/src/404.html: Pages serves it with a 404 for unknown paths; without it, every path is the home page with
     a 200 (soft 404s). It must not be indexed or claim the home page as canonical, and it obeys the same CSP."""
-    if not re.search(r'<meta\s+name="robots"\s+content="noindex"', html):
+    marks = _NotFoundMarks()
+    marks.feed(html)
+    marks.close()
+    if not marks.noindex:
         sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
-    if re.search(r'rel="canonical"', html):
+    if marks.canonical:
         sys.exit("arena/src/404.html must not have a canonical link")
     if has_inline_script(html) or re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")

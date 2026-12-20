@@ -49,6 +49,31 @@ def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
             build.check_not_found(bad)
 
 
+def test_not_found_checks_accept_valid_attribute_syntax_variants():
+    """rel=canonical and the robots meta are valid with single quotes, no quotes, any case, or reordered attributes.
+    A literal rel="canonical" / name="robots" match misses those, so a canonical 404 would ship, or a valid noindex
+    would fail the build."""
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    for robots in (
+        "<meta name='robots' content='noindex'>",
+        "<meta name=robots content=noindex>",
+        '<meta content="noindex" name="robots">',
+        '<META NAME="Robots" CONTENT="NoIndex">',
+        '<meta name="robots" content="nofollow, noindex">',
+        '<meta name = "robots" content = "noindex">',
+    ):
+        build.check_not_found(page.replace('<meta name="robots" content="noindex">', robots))
+    for link in (
+        "<link rel='canonical' href='https://realms.dragonhound.dev/'>",
+        "<link rel=canonical href=https://realms.dragonhound.dev/>",
+        '<link REL="Canonical" href="https://realms.dragonhound.dev/">',
+        '<link rel="icon canonical" href="/favicon.ico">',
+        '<link rel = "canonical" href="https://realms.dragonhound.dev/">',
+    ):
+        with pytest.raises(SystemExit, match="canonical"):
+            build.check_not_found(page.replace("</head>", f"{link}</head>"))
+
+
 @pytest.mark.parametrize(
     "script",
     [
