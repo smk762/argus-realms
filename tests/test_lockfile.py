@@ -82,7 +82,12 @@ name = "no-version"
 
 def test_install_uses_the_lock():
     assert "sync --locked" in (ROOT / "Makefile").read_text()
-    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+    # GitHub Actions runs both extensions. An empty match must fail: a missing or
+    # renamed workflows directory, or only *.yaml files, would otherwise pass.
+    workflows_dir = ROOT / ".github" / "workflows"
+    workflows = [*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]
+    assert workflows, "no workflow files found"
+    for path in workflows:
         text = path.read_text()
         assert "uv pip install" not in text, path.name
         if "uv sync" in text:
