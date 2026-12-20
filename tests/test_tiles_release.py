@@ -60,6 +60,18 @@ def test_fetch_restores_the_packed_set(tmp_path):
         ).read_bytes() == f"{area}antique".encode()
 
 
+def test_a_fetched_set_is_marked_until_an_export_replaces_it(tmp_path):
+    from atlas_realms.tiles import FETCHED, export
+
+    archive, record, lock = _packed(tmp_path)
+    tr.fetch(AREAS, tmp_path / "restored", lock, archive.parent)
+    marks = [tmp_path / "restored" / area / FETCHED for area in AREAS]
+    assert [m.read_text().strip() for m in marks] == [record["tag"]] * len(AREAS)
+    (tmp_path / "maps").mkdir()
+    export(tmp_path / "maps", marks[0].parent)
+    assert not marks[0].exists() and marks[1].exists()
+
+
 def test_a_changed_archive_is_refused(tmp_path):
     archive, _, lock = _packed(tmp_path)
     data = bytearray(archive.read_bytes())
