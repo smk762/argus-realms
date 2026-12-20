@@ -329,7 +329,8 @@ def _spelled(text: str) -> str:
     collapsed."""
     while (decoded := unquote(text)) != text:
         text = decoded
-    return posixpath.normpath(text.lower())
+    # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
+    return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
 
 def test_the_liveness_check_catches_health_by_any_probe():
@@ -340,6 +341,7 @@ def test_the_liveness_check_catches_health_by_any_probe():
                   {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
                   {"httpGet": {"path": "/Health", "port": 8000}},
                   {"httpGet": {"path": "//x/../health", "port": 8000}},
+                  {"httpGet": {"path": "//health", "port": 8000}},
                   {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
@@ -502,12 +504,21 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
 
 
 def _public_cidrs(policy: dict) -> list[str]:
-    return [
-        peer["ipBlock"]["cidr"]
-        for rule in policy.get("egress", [])
-        for peer in rule.get("to", [])
-        if peer.get("ipBlock")
-    ]
+    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination."""
+    out = []
+    for rule in policy.get("egress") or []:
+        if not rule.get("to"):
+            out.append("0.0.0.0/0")
+        out += [peer["ipBlock"]["cidr"] for peer in rule.get("to") or [] if peer.get("ipBlock")]
+    return out
+
+
+@pytest.mark.parametrize("rule", [{}, {"to": []}, {"to": None}, {"ports": [{"port": 443}]}])
+def test_an_egress_rule_without_a_destination_counts_as_public(rule):
+    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0"]
+    in_cluster = {"to": [{"podSelector": {}}]}
+    assert _public_cidrs({"egress": [in_cluster]}) == []
+    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():

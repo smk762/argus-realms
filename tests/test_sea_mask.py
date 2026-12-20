@@ -8,6 +8,7 @@ import sys
 import threading
 import types
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -203,3 +204,37 @@ def test_an_https_tile_url_that_redirects_off_https_is_refused(sea_mask, tmp_pat
         bounce.shutdown()
         clear_httpd.shutdown()
     assert "hit" not in clear
+
+
+@pytest.mark.parametrize("cuts", [1, 4])
+def test_a_tile_cut_off_part_way_is_retried_and_never_cached(sea_mask, monkeypatch, tmp_path, cuts):
+    """A body shorter than its Content-Length is a failed download, not a tile."""
+    asked = []
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(1)
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"x" * (300 if len(asked) <= cuts else 1000))
+
+        def log_message(self, *_args):
+            return
+
+    httpd, port = _serve(Cut)
+    monkeypatch.setattr(sea_mask, "_open", lambda *_a, **_k: urllib.request.urlopen(f"http://127.0.0.1:{port}/"))
+    monkeypatch.setattr(sea_mask, "CACHE", tmp_path)
+    monkeypatch.setattr(sea_mask.time, "sleep", lambda _seconds: None)
+    url = "https://tiles.example/planet/0/0/0.pbf"
+    try:
+        if cuts == 1:
+            assert len(sea_mask.fetch(url)) == 1000
+            assert [p.stat().st_size for p in tmp_path.rglob("*") if p.is_file()] == [1000]
+        else:
+            with pytest.raises(http.client.IncompleteRead):
+                sea_mask.fetch(url)
+            assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
