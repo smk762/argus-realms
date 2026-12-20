@@ -40,6 +40,8 @@ with its first cell unchanged.
 
 ## Judgment calls
 
+- A user-facing PR adds a line under `[Unreleased]` in `CHANGELOG.md`. Before a tag, rename that section to
+  `[X.Y.Z] - YYYY-MM-DD`: `release.yml` publishes it as the GitHub Release's notes and refuses a tag without one.
 - When a rule changes in the doc, change `Tunables` or the rule and the test that pins it in the same commit. Rule
   code takes a `Tunables` argument (default `DEFAULT`) instead of hard-coding values. If combat changes, re-run
   `make sim` and update `tests/test_combat.py::DOC_RATES` with the doc's table.

@@ -147,7 +147,8 @@ make k8s-down    # remove the cluster, and the database with it
 `make k8s-images` tags each image with its own image id (`atlas-realms:<12 hex>`) and writes `var/k8s/`, an overlay
 that pins those tags. The committed manifests only hold the placeholders `atlas-realms:unpinned` and
 `atlas-realms-db:unpinned`, so applying `overlays/dev` directly fails to pull. That is deliberate: nothing runs a
-floating tag. CloudNativePG itself is pinned by version and by the sha256 of its release manifest (`scripts/k8s.py`).
+floating tag. To run a release instead of this checkout, `make k8s-up APP_REF=ghcr.io/smk762/argus-realms:0.3.0` pulls
+the app image that the release workflow published and builds only the Postgres one. CloudNativePG itself is pinned by version and by the sha256 of its release manifest (`scripts/k8s.py`).
 
 ### Why one worker per region
 

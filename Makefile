@@ -127,10 +127,13 @@ K8S_VERSION ?= $(or $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/
 k8s-regions:  ## Regenerate deploy/k8s/overlays/dev/regions.yaml from its regions.txt (commit both)
 	$(UV) run --no-sync python scripts/k8s.py regions
 
-k8s-images:  ## Build the app and Postgres images, tag them by image id and pin them in var/k8s/
-	docker build -q --build-arg VERSION=$(K8S_VERSION) -t atlas-realms:build .
+# APP_REF=ghcr.io/smk762/argus-realms:<version> runs that release's image instead of building this checkout's.
+APP_REF ?=
+
+k8s-images:  ## Build the app and Postgres images, tag them by image id and pin them in var/k8s/ (APP_REF=<image>: pull the app)
+	$(if $(APP_REF),docker pull -q $(APP_REF),docker build -q --build-arg VERSION=$(K8S_VERSION) -t atlas-realms:build .)
 	docker build -q -t atlas-realms-db:build db/cnpg
-	$(UV) run --no-sync python scripts/k8s.py pin
+	$(UV) run --no-sync python scripts/k8s.py pin $(if $(APP_REF),--app $(APP_REF),)
 
 k8s-up: k8s-images  ## Create a k3d cluster (if needed), import the images, deploy, wait for every rollout
 	k3d cluster get $(K8S_CLUSTER) >/dev/null 2>&1 || k3d cluster create $(K8S_CLUSTER) --agents 0 --no-lb --k3s-arg '--disable=traefik@server:0' --wait

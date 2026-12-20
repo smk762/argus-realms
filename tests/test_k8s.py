@@ -355,7 +355,7 @@ def test_the_db_image_tag_starts_with_its_postgres_version(tmp_path, monkeypatch
         return tags[image]
 
     monkeypatch.setattr(k8s, "image_tag", fake_image_tag)
-    assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path)) == 0
+    assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path, app="")) == 0
     db = tags[k8s.DB_IMAGE]
     assert db.rpartition(":")[2].startswith(k8s.postgres_version() + "-"), db
     assert f"value: {db}" in (tmp_path / "kustomization.yaml").read_text()
@@ -376,7 +376,21 @@ def test_the_operator_is_pinned_by_version_and_digest():
 def test_the_image_tag_is_after_the_last_colon_past_the_registry(ref, expected):
     assert k8s.image_ref(ref) == expected
     pinned = yaml.safe_load(k8s.pinned_kustomization(OVERLAY, k8s.PINNED, ref, "atlas-realms-db:x"))
-    assert pinned["images"] == [{"name": "atlas-realms", expected[0]: expected[1]}]
+    registry = {"newName": name} if (name := ref.split("@")[0].removesuffix(":0123456789ab")) != "atlas-realms" else {}
+    assert pinned["images"] == [{"name": "atlas-realms", **registry, expected[0]: expected[1]}]
+
+
+def test_a_published_app_image_is_pinned_without_building_one(tmp_path, monkeypatch):
+    built = []
+    monkeypatch.setattr(
+        k8s, "image_tag", lambda image, prefix="": built.append(image) or f"{image}:{prefix}0123456789ab"
+    )
+    ref = "ghcr.io/smk762/argus-realms:0.3.0"
+    assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path, app=ref)) == 0
+    assert built == [k8s.DB_IMAGE]
+    assert (tmp_path / "images.txt").read_text().splitlines()[0] == ref  # what k3d imports and the smoke test runs
+    pinned = yaml.safe_load((tmp_path / "kustomization.yaml").read_text())["images"]
+    assert pinned == [{"name": "atlas-realms", "newName": "ghcr.io/smk762/argus-realms", "newTag": "0.3.0"}]
 
 
 @pytest.mark.parametrize("ref", ["atlas-realms", "localhost:5000/atlas-realms"])
@@ -418,7 +432,7 @@ def test_pin_writes_and_succeeds_outside_the_repo(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(k8s, "image_tag", lambda image, prefix="": f"{image}:{prefix}0123456789ab")
     monkeypatch.setattr(k8s, "postgres_version", lambda: "16.16")
     out = tmp_path / "pinned"
-    assert k8s.cmd_pin(argparse.Namespace(out=out, overlay=OVERLAY)) == 0
+    assert k8s.cmd_pin(argparse.Namespace(out=out, overlay=OVERLAY, app="")) == 0
     pinned = yaml.safe_load((out / "kustomization.yaml").read_text())
     assert (out / pinned["resources"][0]).resolve() == OVERLAY.resolve()
     assert str(out) in capsys.readouterr().out
