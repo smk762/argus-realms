@@ -88,7 +88,7 @@ class TickOutput:
     battles: list[BattleRecord] = field(default_factory=list)
     ledger: list[LedgerEntry] = field(default_factory=list)
     bake_requests: dict[Tile, int] = field(default_factory=dict)  # chunk -> priority
-    order_results: dict[int, str] = field(default_factory=dict)  # order id -> "ok" or why not
+    order_results: dict[int, str] = field(default_factory=dict)  # order id -> "ok", "ok: <what happened>" or why not
 
 
 class _Tick:
@@ -307,7 +307,7 @@ class _Tick:
         if fee:
             self.charge(user_id, afford * fee, "repair")
         h.garrison_hp = (h.garrison_hp or 0) + afford
-        return "ok" if afford == want else f"repaired {afford} of {want} HP"
+        return "ok" if afford == want else f"ok: repaired {afford} of {want} HP"
 
     def _order_shield(self, u: Unit, on: bool) -> str:
         if not on:

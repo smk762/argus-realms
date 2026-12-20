@@ -280,7 +280,7 @@ async function getNews() {
 
 // -- writes -----------------------------------------------------------------------------------------------------
 // Each submits one order down the panel's path, then waits briefly for the tick that applies it and reports the
-// engine's own answer ("ok", "unreachable", "can't attack while shielded", ...).
+// engine's own answer ("ok", "ok: contract broken", "unreachable", "can't attack while shielded", ...).
 
 export async function submit(kind, payload) {
   const p = page();
@@ -291,7 +291,7 @@ export async function submit(kind, payload) {
     const st = await p.read("state");
     const result = st.results[String(sent.id)];
     if (result !== undefined) {
-      return result === "ok"
+      return result === "ok" || result.startsWith("ok: ")
         ? { ok: true, order_id: sent.id, kind, result }
         : { ok: false, order_id: sent.id, kind, reason: result };
     }

@@ -73,7 +73,7 @@ The arena needs its server and the Cook Strait tiles from `bakes/cook-strait.sh`
 
 ```bash
 make install
-make preview         # export var/maps/areas -> var/tiles-areas, serve the solo arena on http://127.0.0.1:8110
+make preview         # export the Cook Strait bake if var/tiles-areas has no tiles of it, serve the arena on http://127.0.0.1:8110
 ```
 
 **In the browser, no server** (`arena/`): the same solo arena as a static site. Pyodide runs the Python rules, engine

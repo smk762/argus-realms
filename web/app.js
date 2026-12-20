@@ -1043,8 +1043,14 @@ function renderPanel(st) {
   for (const [id, r] of Object.entries(st.results)) {
     if (seenResults.has(id)) continue;
     seenResults.add(id);
-    if (r !== "ok") toast(`Order refused: ${r}`);
+    reportResult(r);
   }
+}
+
+// The engine answers "ok", "ok: <what happened>" (a contract broken, a partial repair), or why it refused.
+function reportResult(r) {
+  if (r === "ok") return;
+  toast(r.startsWith("ok: ") ? `Done: ${r.slice(4)}` : `Order refused: ${r}`);
 }
 
 // -- map context menu ------------------------------------------------------------------------------
