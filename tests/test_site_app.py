@@ -12,15 +12,214 @@ APP = Path(__file__).resolve().parent.parent / "site" / "app.js"
 NODE = shutil.which("node")
 
 
+# A `/` after one of these is a regex literal, not division (so a `}` inside it is not structural).
+_REGEX_AFTER = frozenset({
+    "return", "case", "throw", "else", "do", "typeof", "void", "delete",
+    "in", "of", "instanceof", "yield", "await", "new", "extends", "debugger",
+})
+
+
 def function_source(src: str, header: str) -> str:
-    """The text of the function that starts with `header`, up to its matching closing brace."""
+    """The text of the function that starts with `header`, up to its matching closing brace.
+
+    Braces inside strings, template literals, regex literals and comments are not structural,
+    and a `{` in the signature (a default value, or a block in a default) is not the body.
+    """
     start = src.index(header)
+    try:
+        open_at = _function_body_open(src, start)
+        close_at = _matching_brace(src, open_at)
+    except ValueError:
+        raise ValueError(f"unbalanced {header!r}") from None
+    return src[start : close_at + 1]
+
+
+def _function_body_open(src: str, start: int) -> int:
+    """Index of the body's `{`, after the parameter list — not a brace in a default value."""
+    paren = 0
+    for _i, ch in _js_atoms(src, start):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren -= 1
+        elif ch == "{" and paren == 0:
+            return _i
+    raise ValueError("no function body")
+
+
+def _matching_brace(src: str, open_at: int) -> int:
     depth = 0
-    for i in range(src.index("{", start), len(src)):
-        depth += {"{": 1, "}": -1}.get(src[i], 0)
-        if depth == 0:
-            return src[start : i + 1]
-    raise ValueError(f"unbalanced {header!r}")
+    for i, ch in _js_atoms(src, open_at):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    raise ValueError("unbalanced brace")
+
+
+def _js_atoms(src: str, i: int):
+    """Yield (index, char) for code-level `(){}`.
+
+    Skips strings, comments, regex literals, and the literal parts of templates. The `{` `}`
+    of a `${...}` interpolation are template syntax and are not yielded; braces inside that
+    expression are. A `}` that only closes the interpolation does not change brace depth.
+    """
+    n = len(src)
+    modes = ["code"]  # code | line | block | str | tmpl | expr | re | reclass
+    quotes = []
+    expr_rel = []  # brace depth inside each `${` expression; 0 means the next `}` closes it
+    last = "op"  # "value" => a following `/` is division; otherwise it may start a regex
+
+    while i < n:
+        mode = modes[-1]
+        c = src[i]
+        if mode in ("re", "reclass") and c == "\n":
+            while modes and modes[-1] in ("re", "reclass"):
+                modes.pop()
+            i += 1
+            continue
+        if mode == "line":
+            if c == "\n":
+                modes.pop()
+            i += 1
+            continue
+        if mode == "block":
+            if c == "*" and i + 1 < n and src[i + 1] == "/":
+                modes.pop()
+                i += 2
+                continue
+            i += 1
+            continue
+        if mode == "str":
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == quotes[-1]:
+                modes.pop()
+                quotes.pop()
+                last = "value"
+            i += 1
+            continue
+        if mode == "tmpl":
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "`":
+                modes.pop()
+                last = "value"
+                i += 1
+                continue
+            if c == "$" and i + 1 < n and src[i + 1] == "{":
+                modes.append("expr")
+                expr_rel.append(0)
+                last = "op"
+                i += 2
+                continue
+            i += 1
+            continue
+        if mode == "reclass":
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "]":
+                modes.pop()
+            i += 1
+            continue
+        if mode == "re":
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "[":
+                modes.append("reclass")
+                i += 1
+                continue
+            if c == "/":
+                modes.pop()
+                i += 1
+                while i < n and (src[i].isalnum() or src[i] in "_$"):
+                    i += 1
+                last = "value"
+                continue
+            i += 1
+            continue
+        if c in " \t\r\n\f\v":
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            modes.append("line")
+            i += 2
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            modes.append("block")
+            i += 2
+            continue
+        if c == "/" and last != "value":
+            modes.append("re")
+            i += 1
+            continue
+        if c == "/":
+            last = "op"
+            i += 1
+            continue
+        if c in "'\"":
+            modes.append("str")
+            quotes.append(c)
+            i += 1
+            continue
+        if c == "`":
+            modes.append("tmpl")
+            i += 1
+            continue
+        if c == "{":
+            if mode == "expr":
+                expr_rel[-1] += 1
+            last = "op"
+            yield i, c
+            i += 1
+            continue
+        if c == "}":
+            if mode == "expr" and expr_rel[-1] == 0:
+                modes.pop()
+                expr_rel.pop()
+                i += 1
+                continue
+            if mode == "expr":
+                expr_rel[-1] -= 1
+            # After `}`, `/` is a regex under ASI more often than division.
+            last = "op"
+            yield i, c
+            i += 1
+            continue
+        if c in "()":
+            last = "op" if c == "(" else "value"
+            yield i, c
+            i += 1
+            continue
+        if c == "[":
+            last = "op"
+            i += 1
+            continue
+        if c == "]":
+            last = "value"
+            i += 1
+            continue
+        if c.isalpha() or c in "_$":
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] in "_$"):
+                j += 1
+            last = "op" if src[i:j] in _REGEX_AFTER else "value"
+            i = j
+            continue
+        if c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit()):
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in "._"):
+                i += 1
+            last = "value"
+            continue
+        last = "op"
+        i += 1
 
 
 # Area A's manifest is slow and then fails; B, chosen while A loads, loads and is shown. A's failure must leave B be.
@@ -178,3 +377,79 @@ def test_a_failed_area_is_framed_without_the_previous_areas_camera_limits():
     script = LIMITS_HARNESS.replace("__CHOOSE__", choose_area)
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=60).stdout
     assert json.loads(out) == [{"frame": "A", "limits": {"MaxBounds": None, "MinZoom": None, "MaxZoom": None}}]
+
+
+# Braces in strings, templates, regex and comments are not the function's braces, and neither is a `{` in the
+# signature. The old counter cut the slice at the first of those, or ran it into the next function.
+_BRACE_SAMPLE = r'''
+function cut(x = { a: "}" }, y = () => { return "}"; }) {
+  const s = "}";
+  const q = '}';
+  // }
+  /* } { */
+  const t = `}${x}`;
+  const u = `${"}"}`;
+  const re = /}/g;
+  const cls = /[}]/;
+  const realms = /^([^/}]+)$/;
+  const commented = `${ /* } */ 1}`;
+  const div = width / height;
+  return s;
+}
+function overrun() {
+  // {
+  const s = "{";
+  return s;
+}
+function neighbour() { return 1; }
+'''
+
+
+def _slice_between(src: str, start_at: str, end_at: str) -> str:
+    start = src.index(start_at)
+    end = src.index(end_at, start)
+    return src[start:end]
+
+
+def _assert_parses(js: str) -> None:
+    """The extracted text is a complete function, not a slice that happens to contain the looked-for line."""
+    if NODE is None:
+        return
+    parsed = subprocess.run(
+        [NODE, "-e", "new Function(" + json.dumps(js) + ")"],
+        capture_output=True,
+        text=True,
+    )
+    assert parsed.returncode == 0, parsed.stderr
+
+
+def test_function_source_skips_braces_in_strings_comments_templates_regex_and_signatures():
+    cut = _slice_between(_BRACE_SAMPLE, "function cut", "\nfunction overrun")
+    overrun = _slice_between(_BRACE_SAMPLE, "function overrun", "\nfunction neighbour")
+    # Header is only the name: a `{` in the default must not be taken as the body.
+    assert function_source(_BRACE_SAMPLE, "function cut") == cut
+    # Header itself contains the signature braces, including a `}` inside a string and an arrow body.
+    assert function_source(_BRACE_SAMPLE, cut.split("\n", 1)[0]) == cut
+    # A `{` inside a comment or string must not run the slice into the next function.
+    assert function_source(_BRACE_SAMPLE, "function overrun() {") == overrun
+    assert cut.rstrip().endswith("}") and overrun.rstrip().endswith("}")
+    assert "return s;" in cut and "function neighbour" not in overrun
+    _assert_parses(cut)
+    _assert_parses(overrun)
+
+    # The functions these tests execute are taken from site/app.js; the slice must end on their real close
+    # (templates like `/{z}/{x}/{y}`, nested `${...}`, and regexes must not move it) and parse.
+    src = APP.read_text()
+    for header, nxt in (
+        ("function clearNames() {", "function showNames"),
+        ("function externalize(root) {", "externalize(document)"),
+        ("function addStyle(a, name) {", "async function chooseArea"),
+        ("async function chooseArea(id) {", "for (const a of areas)"),
+        ("function styleTip(a, name) {", "function step"),
+        ("function explain(a, name) {", "function choose(name)"),
+    ):
+        got = function_source(src, header)
+        assert got.rstrip().endswith("}"), header
+        rest = src[src.index(got) + len(got):].lstrip()
+        assert rest.startswith(nxt), (header, rest[:80])
+        _assert_parses(got)
