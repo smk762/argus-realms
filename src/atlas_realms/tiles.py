@@ -60,11 +60,11 @@ def bake_summary(jobs: list[dict]) -> dict:
     bakes = [b for _, b in baked]
     params = [b.get("params") or {} for b in bakes]
     seeds = [s for p in params if isinstance(s := p.get("seed"), int) and not isinstance(s, bool)]  # True is an int
-    builds = {
+    recorded = [
         (g.get("version"), g.get("commit"))
         for g in ((b.get("generator") or j.get("generator") or {}) for j, b in baked)
-        if g.get("version") is not None or g.get("commit") is not None
-    }
+    ]
+    builds = {r for r in recorded if r != (None, None)}
     keys = {src.get("key") for j in jobs for src in (j.get("sources") or [])}
     commands = [c for c, used in (("dem", "copernicus-glo30" in keys), ("osm", "openstreetmap" in keys)) if used]
     commands += ["chunk"] + (["labels"] if any(j.get("labels") for j in jobs) else [])
@@ -87,6 +87,7 @@ def bake_summary(jobs: list[dict]) -> dict:
         "commands": commands,
         "aligned": all(b.get("aligned") for b in bakes) if bakes else None,
         "atlas": [{"version": v, "commit": c} for v, c in sorted(builds, key=str)],
+        "unrecorded": recorded.count((None, None)),  # chunks whose build is unknown: the docs check refuses them
     }
 
 

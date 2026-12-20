@@ -51,3 +51,26 @@ def test_the_deploy_builds_the_fetched_tiles_without_exporting_bakes(tmp_path: P
         assert r.returncode == 0, r.stderr
         assert "atlas_realms.tiles " not in r.stdout
         assert "no bake in" not in r.stdout
+
+
+def test_preview_needs_only_cook_strait(tmp_path: Path) -> None:
+    """The README's solo arena: no other area's bake is asked for, and fetched tiles do without any bake."""
+
+    def preview() -> subprocess.CompletedProcess:
+        return _make(tmp_path, "preview", "UV=@echo uv")
+
+    r = preview()
+    assert r.returncode != 0 and "no bake in var/maps/areas/cook-strait" in r.stderr
+
+    tiles = tmp_path / "var" / "tiles-areas" / "cook-strait"
+    tiles.mkdir(parents=True)
+    (tiles / "manifest.json").write_text("{}")
+    r = preview()
+    assert r.returncode == 0, r.stderr
+    assert "atlas_realms.api" in r.stdout and "atlas_realms.tiles" not in r.stdout
+
+    (tmp_path / "var" / "maps" / "areas" / "cook-strait").mkdir(parents=True)
+    r = preview()
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.index("atlas_realms.tiles") < r.stdout.index("atlas_realms.api")
+    assert "iceland" not in r.stdout + r.stderr
