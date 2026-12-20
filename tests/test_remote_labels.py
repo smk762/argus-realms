@@ -1,6 +1,7 @@
 """merge_labels skips bad remote GeoJSON instead of aborting the merge."""
 
 import importlib
+import importlib.util
 import sys
 import types
 
@@ -20,12 +21,12 @@ if _saved_tiles is not None:
     sys.modules["atlas_realms.tiles"] = _saved_tiles
 else:
     sys.modules.pop("atlas_realms.tiles", None)
-try:
+# The stub only stands in when tiles is not installed. If the module is present, a failed
+# import must surface: swallowing it would leave merge_labels bound to the stub.
+if importlib.util.find_spec("atlas_realms.tiles") is not None:
     importlib.import_module("atlas_realms.tiles")
     importlib.reload(remote)
     merge_labels = remote.merge_labels
-except ImportError:
-    pass
 
 
 def test_labels_merge_skips_a_non_dict_collection_or_feature():
