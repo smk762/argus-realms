@@ -12,7 +12,7 @@ import math
 from fractions import Fraction
 
 import h3
-from hypothesis import example, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from atlas_realms.rules.classes import CLASSES
@@ -73,20 +73,43 @@ plausible = st.one_of(
 payloads = st.dictionaries(st.sampled_from(KEYS) | st.text(max_size=5), plausible | json_values, max_size=6)
 
 
-@st.composite
-def sensible_orders(draw, world: World) -> tuple[int, str, dict]:
-    """(player, kind, payload) for an order this world could well accept: a purchase of a city a bot holds, a
-    contract's own hirer cancelling it, a hire at the asking price, a march on another unit."""
+def _sensible_parts(world: World):
+    """Choices `sensible_orders` can draw, and the marches, users, bots and cities each branch needs.
+
+    A march is an on-map unit's owner moving onto a hex another unit occupies and that player's own units do not —
+    not every user's order, and not a hex held by themselves or by no one.
+    """
     users = sorted(world.users)
     bots = [u for u in users if world.users[u].bot]
     for_sale = sorted(c for c, h in world.hexes.items() if h.owner_id in bots)
-    choices = ["move"]
+    standing = [u for u in world.units.values() if u.on_map]
+    own_hexes: dict[int, set[str]] = {}
+    for u in standing:
+        if u.user_id in world.users:
+            own_hexes.setdefault(u.user_id, set()).add(u.hex)
+    marches = []
+    for owner, hexes in sorted(own_hexes.items()):
+        targets = tuple(sorted({u.hex for u in standing if u.user_id != owner and u.hex not in hexes}))
+        if targets:
+            marches.append((owner, targets))
+    choices = []
+    if marches:
+        choices.append("move")
     if bots:
         choices.append("hire")
     if for_sale:
         choices.append("buy_city")
     if world.contracts:
         choices.append("cancel_contract")
+    return choices, marches, users, bots, for_sale
+
+
+@st.composite
+def sensible_orders(draw, world: World) -> tuple[int, str, dict]:
+    """(player, kind, payload) for an order this world could well accept: a purchase of a city a bot holds, a
+    contract's own hirer cancelling it, a hire at the asking price, a march on another unit."""
+    choices, marches, users, bots, for_sale = _sensible_parts(world)
+    assume(choices)  # this world has nothing of the kinds above
     kind = draw(st.sampled_from(choices))
     if kind == "buy_city":
         rich = max(users, key=lambda u: world.users[u].treasury)  # whoever can pay, cap or no cap
@@ -97,8 +120,8 @@ def sensible_orders(draw, world: World) -> tuple[int, str, dict]:
     if kind == "hire":
         payload = {"bot": draw(st.sampled_from(bots)), "kind": draw(st.sampled_from(SERVICES))}
         return draw(st.sampled_from(users)), kind, {**payload, "target": draw(st.sampled_from(users))}
-    to = draw(st.sampled_from(sorted(u.hex for u in world.units.values()) or CELLS))
-    return draw(st.sampled_from(users)), kind, {"to": to}
+    owner, targets = draw(st.sampled_from(marches))
+    return owner, kind, {"to": draw(st.sampled_from(targets))}
 
 
 @st.composite
@@ -110,9 +133,11 @@ def order_batches(draw, world: World, max_size: int = 8) -> list[Order]:
         st.sampled_from(KINDS) | st.text(max_size=8),
         payloads,
     )
+    # Skip the sensible branch when this world has none: drawing it would reject the whole example.
+    pool = anything | sensible_orders(world) if _sensible_parts(world)[0] else anything
     orders = []
     for oid in ids:
-        user, kind, payload = draw(anything | sensible_orders(world))
+        user, kind, payload = draw(pool)
         orders.append(Order(id=oid, user_id=user, kind=kind, payload=payload, seq=draw(st.integers(1, 6))))
     return orders  # ties in seq fall back to the id
 
