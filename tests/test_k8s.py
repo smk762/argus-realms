@@ -329,7 +329,8 @@ def _spelled(text: str) -> str:
     collapsed."""
     while (decoded := unquote(text)) != text:
         text = decoded
-    return posixpath.normpath(text.lower())
+    # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
+    return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
 
 def test_the_liveness_check_catches_health_by_any_probe():
@@ -340,6 +341,7 @@ def test_the_liveness_check_catches_health_by_any_probe():
                   {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
                   {"httpGet": {"path": "/Health", "port": 8000}},
                   {"httpGet": {"path": "//x/../health", "port": 8000}},
+                  {"httpGet": {"path": "//health", "port": 8000}},
                   {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
