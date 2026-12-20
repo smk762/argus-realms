@@ -342,8 +342,10 @@ def test_a_tick_takes_any_orders_and_keeps_the_books(world, t, data):
 def test_a_tick_is_a_function_of_its_inputs(world, t, data):
     orders = data.draw(order_batches(world, max_size=4), label="orders")
     beacon = data.draw(st.none() | st.binary(min_size=1, max_size=8), label="beacon")
-    a = run_tick(world, orders, b"property-secret", t, beacon)
-    b = run_tick(copy.deepcopy(world), copy.deepcopy(orders), b"property-secret", t, beacon)
+    w1, o1 = copy.deepcopy(world), copy.deepcopy(orders)
+    w2, o2 = copy.deepcopy(world), copy.deepcopy(orders)
+    a = run_tick(w1, o1, b"property-secret", t, beacon)
+    b = run_tick(w2, o2, b"property-secret", t, beacon)
     assert a.world == b.world and a.battles == b.battles and a.ledger == b.ledger
     assert a.bake_requests == b.bake_requests and a.order_results == b.order_results
 
