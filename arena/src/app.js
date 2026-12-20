@@ -219,7 +219,20 @@ function initMap() {
     else if (e.id.startsWith("hp:")) map.addImage(e.id, hpIcon(e.id), { pixelRatio: 2 });
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
+  // Every map instance needs this: showRegion() drops the old map, and wirePhone() only ran on the first one.
+  map.on("click", foldPhoneOnMapClick);
   return new Promise((resolve) => map.on("load", resolve));
+}
+
+// A tap on the map means "back to the game": the sheet and menus get out of the way.
+function foldPhoneOnMapClick() {
+  const panel = $("panel");
+  if (!panel) return;
+  for (const name of ["sheet", "options", "more"]) {
+    panel.classList.toggle(`${name}-open`, false);
+    const toggle = $(`${name}-toggle`);
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
 }
 
 const FOG = "#0d0f13"; // the game's fog colour; the mist image (fog-<region>.webp) is built around it
@@ -1918,8 +1931,6 @@ function wirePhone() {
   }
   $("sheet-close").onclick = () => { set("sheet", false); $("sheet-toggle").focus(); };
   addEventListener("keydown", (e) => { if (e.key === "Escape" && panel.classList.contains("sheet-open")) set("sheet", false); });
-  // A tap on the map means "back to the game": the sheet and menus get out of the way.
-  map.on("click", () => { for (const name of ["sheet", "options", "more"]) set(name, false); });
 }
 
 // -- when away ----------------------------------------------------------------------------------
