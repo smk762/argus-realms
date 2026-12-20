@@ -504,12 +504,21 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
 
 
 def _public_cidrs(policy: dict) -> list[str]:
-    return [
-        peer["ipBlock"]["cidr"]
-        for rule in policy.get("egress", [])
-        for peer in rule.get("to", [])
-        if peer.get("ipBlock")
-    ]
+    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination."""
+    out = []
+    for rule in policy.get("egress") or []:
+        if not rule.get("to"):
+            out.append("0.0.0.0/0")
+        out += [peer["ipBlock"]["cidr"] for peer in rule.get("to") or [] if peer.get("ipBlock")]
+    return out
+
+
+@pytest.mark.parametrize("rule", [{}, {"to": []}, {"to": None}, {"ports": [{"port": 443}]}])
+def test_an_egress_rule_without_a_destination_counts_as_public(rule):
+    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0"]
+    in_cluster = {"to": [{"podSelector": {}}]}
+    assert _public_cidrs({"egress": [in_cluster]}) == []
+    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():

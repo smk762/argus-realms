@@ -157,6 +157,8 @@ _TAG = re.compile(r"<(script|link)\b[^>]*>", re.I | re.S)
 _ATTR = re.compile(r"""([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", re.I)
 _OFF_ORIGIN = re.compile(r"(https?:)?//")
 _LOADS = {"stylesheet", "preload", "modulepreload"}
+# A browser ignores an empty or malformed integrity value and loads the file unchecked.
+_SRI = re.compile(r"sha(256|384|512)-[A-Za-z0-9+/]+={0,2}(\?\S*)?")
 
 
 def _attrs(tag: str) -> dict[str, str]:
@@ -166,7 +168,7 @@ def _attrs(tag: str) -> dict[str, str]:
 
 
 def off_origin_without_integrity(html: str) -> list[str]:
-    """CDN script and stylesheet tags with no integrity attribute.
+    """CDN script and stylesheet tags with no usable integrity hash (missing, empty or malformed).
 
     `rel` may be double-quoted, single-quoted or bare, and a tag split over lines still counts. A preload or
     modulepreload of an off-origin URL is included; a preconnect is not.
@@ -180,7 +182,7 @@ def off_origin_without_integrity(html: str) -> list[str]:
             continue
         rels = set(attrs.get("rel", "").lower().split())
         loads = m.group(1).lower() == "script" or bool(rels & _LOADS)
-        if loads and "integrity" not in attrs:
+        if loads and not any(_SRI.fullmatch(h) for h in attrs.get("integrity", "").split()):
             missing.append(tag)
     return missing
 
