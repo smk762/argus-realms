@@ -11,6 +11,6 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 | ADR | Title | Status | Date |
 |---|---|---|---|
 | [0001](0001-serve-areas-too-big-for-pages-from-r2-through-a-tile-worker.md) | Serve Atlas areas too big for Pages from R2 through a tile Worker | accepted | 2026-12-10 |
-| [0002](0002-verify-drand-signatures-in-process-with-py-ecc.md) | Verify each drand round's BLS signature in process, with py_ecc | proposed | 2026-12-16 |
+| [0002](0002-verify-drand-signatures-in-process-with-py-ecc.md) | Verify each drand round's BLS signature in process, with py_ecc | accepted | 2026-12-16 |
 
 `0000-template.md` is the template, not a decision.
