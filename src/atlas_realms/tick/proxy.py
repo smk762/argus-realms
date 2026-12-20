@@ -63,7 +63,13 @@ class Handler(StreamRequestHandler):
             self._send(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
         self._send(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        rest = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
         with upstream:
+            if rest:
+                try:
+                    upstream.sendall(rest)
+                except OSError:
+                    return
             _tunnel(self.request, upstream)
 
     def _read_head(self) -> bytes:
@@ -111,6 +117,7 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
     pair = {client: upstream, upstream: client}
     pending: dict[socket.socket, bytearray] = {client: bytearray(), upstream: bytearray()}
     closed: set[socket.socket] = set()
+    shut: set[socket.socket] = set()
     interest: dict[socket.socket, int] = {}
     for sock in pair:
         sock.setblocking(False)
@@ -121,11 +128,23 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
             events |= selectors.EVENT_READ
         _interest(sel, sock, events, interest)
 
+    def half_close(sock: socket.socket) -> bool:
+        """Propagate a peer's EOF once its bytes are flushed. False if the socket is already gone."""
+        if pair[sock] not in closed or pending[sock] or sock in shut:
+            return True
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            return False
+        shut.add(sock)
+        return True
+
     with selectors.DefaultSelector() as sel:
         for sock in pair:
             watch(sock)
         while True:
-            if closed and not any(pending.values()):
+            # A single EOF is a half-close: keep relaying the other direction until it ends too.
+            if len(closed) == len(pair) and not any(pending.values()):
                 return
             try:
                 events = sel.select(timeout=60)
@@ -143,8 +162,11 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
                     except OSError:
                         return
                     if data == b"":
+                        # EOF is a half-close: stop reading this side, keep relaying the other.
                         closed.add(sock)
                         watch(sock)
+                        if not half_close(pair[sock]):
+                            return
                     elif data:
                         dest = pair[sock]
                         pending[dest].extend(data)
@@ -160,6 +182,8 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
                         return
                     del pending[sock][:sent]
                     watch(sock)
+                    if not half_close(sock):
+                        return
 
 
 class Server(ThreadingTCPServer):
