@@ -127,8 +127,13 @@ def test_every_pod_is_unprivileged_bounded_and_pinned_at_deploy():
         assert spec["securityContext"]["runAsNonRoot"] is True, name
         for c in spec.get("initContainers", []) + spec["containers"]:
             # A placeholder, replaced by the image-id tag `scripts/k8s.py pin` writes: never a floating tag.
-            assert c["image"] == "atlas-realms:unpinned", (name, c["image"])
-            assert c["imagePullPolicy"] == "IfNotPresent"
+            # Tick workers use a versioned tag and Always; IfNotPresent would reuse a cached copy of it.
+            if name.startswith("realms-tick-"):
+                assert c["image"] == f"{k8s.APP_IMAGE}:{k8s.APP_PLACEHOLDER_TAG}", (name, c["image"])
+                assert c["imagePullPolicy"] == "Always"
+            else:
+                assert c["image"] == "atlas-realms:unpinned", (name, c["image"])
+                assert c["imagePullPolicy"] == "IfNotPresent"
             assert {"cpu", "memory"} <= set(c["resources"]["requests"]), name
             assert "memory" in c["resources"]["limits"], name
             sc = c["securityContext"]
@@ -136,6 +141,40 @@ def test_every_pod_is_unprivileged_bounded_and_pinned_at_deploy():
             assert sc["capabilities"]["drop"] == ["ALL"], name
     assert of("Cluster")[0]["spec"]["imageName"] == "atlas-realms-db:unpinned"
     assert "latest" not in "\n".join(f.read_text() for f in K8S.rglob("*.yaml"))
+
+
+def test_tick_workers_pin_a_versioned_tag_and_do_not_reuse_a_cached_image():
+    """regions.yaml must not pair a reusable tag with IfNotPresent.
+
+    Applying the overlay (or a node that already has `atlas-realms:unpinned`) would start that
+    cached image and never pull, so a rollout can run a stale tick worker while the migrate job
+    runs another build. The committed tag is a version `scripts/k8s.py pin` substitutes, and
+    Always matches a tag that is not a digest. The pin overlay then sets IfNotPresent, which
+    matches the immutable image-id tag make k8s-up has already loaded.
+    """
+    workers = [d for d in of("Deployment") if d["metadata"]["labels"].get("app.kubernetes.io/name") == "realms-tick"]
+    assert workers
+    for w in workers:
+        spec = w["spec"]["template"]["spec"]
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            image, policy = c["image"], c.get("imagePullPolicy")
+            assert image != "atlas-realms:unpinned"
+            assert "@" in image or image.rsplit(":", 1)[-1] not in {"", "latest", "unpinned"}
+            if "@" in image:
+                assert image.rsplit("@", 1)[-1].startswith("sha256:") and policy == "IfNotPresent"
+            else:
+                tag = image.rsplit(":", 1)[-1]
+                assert tag[:1].isdigit() and tag not in {"unpinned", "latest"}
+                assert policy == "Always", (w["metadata"]["name"], image, policy)
+    pinned = yaml.safe_load(
+        k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", "atlas-realms-db:ba9876543210")
+    )
+    tick = [
+        p
+        for p in pinned["patches"]
+        if p.get("target", {}).get("labelSelector") == "app.kubernetes.io/name=realms-tick"
+    ]
+    assert tick and tick[0]["patch"].count("value: IfNotPresent") == 2
 
 
 def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):

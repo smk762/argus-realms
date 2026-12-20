@@ -33,6 +33,10 @@ OVERLAY = ROOT / "deploy" / "k8s" / "overlays" / "dev"
 PINNED = ROOT / "var" / "k8s"
 NAMESPACE = "realms"
 APP_IMAGE, DB_IMAGE = "atlas-realms", "atlas-realms-db"
+# Versioned tag `pin` substitutes (kustomize `images` matches APP_IMAGE). Not a digest: the image id
+# exists only at deploy. Always, not IfNotPresent: a node that already has this tag must still pull,
+# or a rollout can run a stale tick worker while the migrate job runs another build.
+APP_PLACEHOLDER_TAG = "0.0.0-placeholder"
 
 # The CloudNativePG operator, pinned by version and by the manifest's sha256, so a re-tagged release can't change what
 # is applied. Bump both together (and the `Database` fields used in regions.yaml if the CRD changes).
@@ -110,8 +114,8 @@ spec:
       # Until the migrate job has migrated and seeded this region's database.
       initContainers:
         - name: wait-for-region
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: $app_image
+          imagePullPolicy: Always
           command: ["python", "-m", "atlas_realms.regions", "wait", "$region", "--timeout", "900"]
           env:
             - name: ATLAS_REALMS_DSN
@@ -144,8 +148,8 @@ spec:
               readOnly: true
       containers:
         - name: tick
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: $app_image
+          imagePullPolicy: Always
           command:
             - python
             - -m
@@ -243,7 +247,9 @@ def render(regions: list[str]) -> str:
     docs = [string.Template(CONFIGMAP).substitute(regions=",".join(regions))]
     for r in regions:
         docs.append(string.Template(DATABASE).substitute(region=r, db=db_name(r), extensions=exts))
-        docs.append(string.Template(WORKER).substitute(region=r))
+        docs.append(
+            string.Template(WORKER).substitute(region=r, app_image=f"{APP_IMAGE}:{APP_PLACEHOLDER_TAG}")
+        )
     return HEADER + "---\n".join(docs)
 
 
@@ -323,6 +329,20 @@ patches:
       - op: replace
         path: /spec/imageName
         value: {db}
+  # The substituted tag is an image id or digest, and make k8s-up / CI load it before apply.
+  # IfNotPresent matches that immutable ref. Always would make kind/k3d ignore the loaded image.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      labelSelector: app.kubernetes.io/name=realms-tick
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
 """
 
 
