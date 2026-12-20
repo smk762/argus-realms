@@ -253,8 +253,9 @@ GCP queue, not by `bakes/`) has two layers, `coast` (z11 chunks) and `inland` (z
   chosen and draws each style's layers, coast on top, so a newly published layer shows without a rebuild.
   `--remote-tiles http://127.0.0.1:8787` points a build at a local `wrangler dev`.
 - **Caching:** a republished mosaic keeps the same path, so the page puts that archive's `version` on the tile URL as
-  `?v=` (`site/app.js`). The Worker caches on the path plus `v` only (`cacheUrl`): a new version is a new cache key,
-  and any other query hits the same entry. Tiles are cached for a day. A 204 (no painting there) uses that same day;
+  `?v=` (`site/app.js`). The Worker caches on the path, plus `v` only when it is the version the area's manifest
+  publishes for that archive (`cacheUrl`, in `src/edge.js`): a new version is a new cache key, and a made-up `v` or any
+  other query hits the plain path's entry. Each isolate re-reads the versions once a minute. Tiles are cached for a day. A 204 (no painting there) uses that same day;
   a 404, including an archive that is not published yet, is cached for a few minutes under the same key, so a client
   cannot force a fresh R2 read by changing the query string.
 - **Docs sync:** a remote area is not checked against `docs/atlas/sync.json` (section 5). Its manifest carries the
