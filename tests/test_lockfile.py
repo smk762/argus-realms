@@ -78,3 +78,12 @@ name = "no-version"
     assert uv_lock.unpinned_direct_dependencies(lock, "demo", ("left-behind",)) == ["left-behind"]
     assert uv_lock.unpinned_direct_dependencies(lock, "demo", ("no-version",)) == ["no-version"]
     assert uv_lock.unpinned_direct_dependencies(lock, "demo", ("kept", "pytest")) == []
+
+
+def test_install_uses_the_lock():
+    assert "sync --locked" in (ROOT / "Makefile").read_text()
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        text = path.read_text()
+        assert "uv pip install" not in text, path.name
+        if "uv sync" in text:
+            assert "uv sync --locked" in text, path.name
