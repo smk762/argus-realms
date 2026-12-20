@@ -53,6 +53,61 @@ def test_a_loop_keeps_ticking_after_an_engine_error_and_reconnects_when_the_data
     assert conns[0].closed and len(conns) == 2
 
 
+def test_a_statement_error_is_rolled_back_before_the_next_tick(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A constraint violation aborts the transaction but does not drop the connection.
+
+    `serve` must roll that session back (or replace it) before the next attempt. Otherwise every later
+    statement fails with 'current transaction is aborted' while the heartbeat still advances.
+    """
+
+    class Conn:
+        def __init__(self) -> None:
+            self.closed = False
+            self.aborted = False
+            self.rollbacks = 0
+
+        def close(self) -> None:
+            self.closed = True
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+            self.aborted = False
+
+    conns: list[Conn] = []
+
+    def connect(dsn: str | None = None) -> Conn:
+        conn = Conn()
+        conns.append(conn)
+        return conn
+
+    attempts: list[str] = []
+
+    def run_once(conn: Conn, **_kw: object) -> None:
+        if len(attempts) >= 4:
+            raise SystemExit("stuck")
+        if conn.aborted:
+            attempts.append("aborted")
+            raise RuntimeError("current transaction is aborted, commands ignored until end of transaction block")
+        attempts.append("ok")
+        if len(attempts) == 1:
+            conn.aborted = True
+            raise psycopg.IntegrityError("duplicate key value violates unique constraint")
+        raise SystemExit("ticked")
+
+    monkeypatch.setattr(runner, "connect", connect)
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path, "--loop"))
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert attempts == ["ok", "ok"]
+    # Rolled the live connection back, or replaced it, before the next attempt — not after another failure.
+    assert conns[0].rollbacks >= 1 or len(conns) > 1
+    assert (tmp_path / "heartbeat").exists()
+
+
 def test_a_loop_keeps_ticking_when_reconnect_fails_during_a_database_outage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
