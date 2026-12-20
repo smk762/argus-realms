@@ -53,6 +53,40 @@ def test_a_loop_keeps_ticking_after_an_engine_error_and_reconnects_when_the_data
     assert conns[0].closed and len(conns) == 2
 
 
+def test_a_loop_keeps_ticking_when_reconnect_fails_during_a_database_outage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    conns: list[_Conn] = []
+    connects = {"n": 0}
+
+    def connect(dsn: str | None = None) -> _Conn:
+        connects["n"] += 1
+        if connects["n"] == 2:
+            raise psycopg.OperationalError("connection refused")
+        conn = _Conn()
+        conns.append(conn)
+        return conn
+
+    seen: list[_Conn] = []
+
+    def run_once(conn: _Conn, **_kw: object) -> None:
+        seen.append(conn)
+        if len(seen) == 1:
+            raise psycopg.OperationalError("server closed the connection")
+        raise SystemExit("ticked")
+
+    monkeypatch.setattr(runner, "connect", connect)
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path, "--loop"))
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert (tmp_path / "heartbeat").exists()
+    assert connects["n"] == 3  # start, failed reconnect, later retry
+    assert len(seen) == 2 and seen[1] is conns[1]
+    assert conns[0].closed
+
+
 def test_one_tick_still_raises_and_the_heartbeat_is_still_touched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
