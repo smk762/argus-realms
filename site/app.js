@@ -207,10 +207,17 @@
     { kinds: ["suburb", "hamlet"], from: 1, size: 11, font: "Noto Sans Italic" },
   ];
   let nameLayers = [];
-  function showNames(a) {
+  // Takes the shown area's names off the map and gives the basemap's own place labels back.
+  function clearNames() {
     for (const id of nameLayers) map.removeLayer(id);
     if (map.getSource("names")) map.removeSource("names");
     nameLayers = [];
+    for (const id of BASEMAP_PLACES) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "visible");
+    }
+  }
+  function showNames(a) {
+    clearNames();
     for (const id of BASEMAP_PLACES) {
       if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", a.labels ? "none" : "visible");
     }
@@ -288,6 +295,7 @@
       if (area.id !== id) return; // a stale area's failure must not wipe the one chosen since
       for (const id of layers) { map.removeLayer(id); map.removeSource(id); }
       layers = [];
+      clearNames(); // the previous area's labels must not sit over this area's frame
       map.fitBounds(area.frame, { padding: padding() });
       $("styles").replaceChildren();
       $("made-steps").replaceChildren();
