@@ -44,7 +44,11 @@ def _wanted(skill: Path) -> list[str]:
 def sync(checkout: Path) -> None:
     skill = checkout / SKILL
     commit = subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
     ).stdout.strip()
     if VENDOR.exists():
         shutil.rmtree(VENDOR)

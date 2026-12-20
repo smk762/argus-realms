@@ -337,8 +337,21 @@ def world_manifest(r: dict, tiles: Path | None) -> dict:
     if tiles is None:
         m["styles"], m["placeholder"] = [], True
     else:
+        from argus_cortex.fs import PathRefused, safe_name
+
         have = {s["name"] for s in json.loads((tiles / "manifest.json").read_text())["styles"]}
-        m["styles"] = [s for s in m["styles"] if s["name"] in have and (tiles / s["name"]).is_dir()]
+        kept = []
+        for s in m["styles"]:
+            name = s.get("name")
+            if name not in have:
+                continue
+            try:
+                style = safe_name(name, label="style")
+            except (PathRefused, TypeError):
+                continue
+            if (tiles / style).is_dir():
+                kept.append(s)
+        m["styles"] = kept
         m["placeholder"] = not m["styles"]
     base = f"tiles/{r['id']}"
     m["tile_url"] = base + "/{style}/{z}/{x}/{y}.webp"  # plain files: Pages serves no range requests
@@ -509,11 +522,15 @@ def add_chat(chat: Path) -> None:
     if node is None:
         sys.exit("the chat's network is built with node (arena/vendor/agentify-website/scripts/build_network.mjs)")
     build = AGENTIFY / "scripts" / "build_network.mjs"
-    r = subprocess.run(
-        [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        r = subprocess.run(
+            [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit("the chat's network check timed out")
     if r.returncode != 0 or "WARNING" in r.stdout + r.stderr:
         sys.exit(f"the chat's network failed its check:\n{r.stdout}{r.stderr}")
 

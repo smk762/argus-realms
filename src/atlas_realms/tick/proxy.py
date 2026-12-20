@@ -63,7 +63,13 @@ class Handler(StreamRequestHandler):
             self._send(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
         self._send(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        rest = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
         with upstream:
+            if rest:
+                try:
+                    upstream.sendall(rest)
+                except OSError:
+                    return
             _tunnel(self.request, upstream)
 
     def _read_head(self) -> bytes:
@@ -82,26 +88,102 @@ class Handler(StreamRequestHandler):
             return
 
 
+def _interest(
+    sel: selectors.BaseSelector,
+    sock: socket.socket,
+    events: int,
+    current: dict[socket.socket, int],
+) -> None:
+    previous = current.get(sock)
+    if previous == events:
+        return
+    if not events:
+        if previous is not None:
+            sel.unregister(sock)
+            del current[sock]
+        return
+    if previous is None:
+        sel.register(sock, events)
+    else:
+        sel.modify(sock, events)
+    current[sock] = events
+
+
 def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
+    # A blocking sendall in this single thread stalls the reverse read. When both
+    # peers write at once, each kernel buffer fills and the tunnel deadlocks inside
+    # sendall, so the select timeout never fires. Buffer each direction and register
+    # EVENT_WRITE only while that buffer still has bytes.
     pair = {client: upstream, upstream: client}
+    pending: dict[socket.socket, bytearray] = {client: bytearray(), upstream: bytearray()}
+    closed: set[socket.socket] = set()
+    shut: set[socket.socket] = set()
+    interest: dict[socket.socket, int] = {}
+    for sock in pair:
+        sock.setblocking(False)
+
+    def watch(sock: socket.socket) -> None:
+        events = selectors.EVENT_WRITE if pending[sock] else 0
+        if sock not in closed:
+            events |= selectors.EVENT_READ
+        _interest(sel, sock, events, interest)
+
+    def half_close(sock: socket.socket) -> bool:
+        """Propagate a peer's EOF once its bytes are flushed. False if the socket is already gone."""
+        if pair[sock] not in closed or pending[sock] or sock in shut:
+            return True
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            return False
+        shut.add(sock)
+        return True
+
     with selectors.DefaultSelector() as sel:
-        sel.register(client, selectors.EVENT_READ)
-        sel.register(upstream, selectors.EVENT_READ)
+        for sock in pair:
+            watch(sock)
         while True:
-            events = sel.select(timeout=60)
+            # A single EOF is a half-close: keep relaying the other direction until it ends too.
+            if len(closed) == len(pair) and not any(pending.values()):
+                return
+            try:
+                events = sel.select(timeout=60)
+            except OSError:
+                return
             if not events:
                 return
-            for key, _ in events:
-                try:
-                    data = key.fileobj.recv(65536)
-                except OSError:
-                    return
-                if not data:
-                    return
-                try:
-                    pair[key.fileobj].sendall(data)
-                except OSError:
-                    return
+            for key, mask in events:
+                sock = key.fileobj
+                if mask & selectors.EVENT_READ and sock not in closed:
+                    try:
+                        data = sock.recv(65536)
+                    except BlockingIOError:
+                        data = None
+                    except OSError:
+                        return
+                    if data == b"":
+                        # EOF is a half-close: stop reading this side, keep relaying the other.
+                        closed.add(sock)
+                        watch(sock)
+                        if not half_close(pair[sock]):
+                            return
+                    elif data:
+                        dest = pair[sock]
+                        pending[dest].extend(data)
+                        watch(dest)
+                if mask & selectors.EVENT_WRITE and pending[sock]:
+                    try:
+                        sent = sock.send(pending[sock])
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        return
+                    if not sent:
+                        return
+                    del pending[sock][:sent]
+                    watch(sock)
+                    if not half_close(sock):
+                        return
 
 
 class Server(ThreadingTCPServer):

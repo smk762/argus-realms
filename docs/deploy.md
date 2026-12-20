@@ -79,13 +79,13 @@ Atlas publishes the argus-atlas docs at `/docs/`, and "How it was made" links ea
 
 `.github/workflows/pages.yml` deploys both sites from every `dev` commit that passes CI. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
 
-**Publishing a tile set** (after a bake, on a machine with `var/tiles-areas/` or `var/maps/`):
+**Publishing a tile set** (after a bake, on a machine with `var/maps/`):
 ```bash
 make tiles-pack                      # dist/tiles-<sha>.tar, without patron-only styles, and data/tiles.lock.json
 tag=$(jq -r .tag data/tiles.lock.json)
 gh release create "$tag" "dist/$tag.tar" --target dev --latest=false --title "Map tiles $tag" --notes "Painted tiles for Atlas and Realms."
 ```
-Without the current bakes in `var/maps/`, `make tiles-pack` would first re-export the stale ones over `var/tiles-areas/`: move them aside, or set `MAPS` to an empty folder. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine.
+`make tiles-pack` exports the bakes in `var/maps/` first, and fails if an area has none. To pack the tiles already in `var/tiles-areas/`, run `uv run --no-sync python scripts/tiles_release.py pack --areas "iceland reunion cook-strait"`. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine. Then `make static-build` builds Atlas from it, as CI does.
 
 The manual commands below are the fallback.
 
@@ -190,7 +190,8 @@ kubectl -n realms create secret generic realms-db-app --type=kubernetes.io/basic
 ```
 
 The pods read it as `PGUSER` and `PGPASSWORD`. `ATLAS_REALMS_DSN` only names the host
-(`host=realms-db-rw port=5432 sslmode=require`), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
+(`host=realms-db-rw port=5432 sslmode=verify-full`, with `sslrootcert` pointing at the CA certificate mounted from
+CloudNativePG's Secret `realms-db-ca`, never its key), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
 so the password never sits in a connection string.
 
 ### Network
@@ -252,8 +253,9 @@ GCP queue, not by `bakes/`) has two layers, `coast` (z11 chunks) and `inland` (z
   chosen and draws each style's layers, coast on top, so a newly published layer shows without a rebuild.
   `--remote-tiles http://127.0.0.1:8787` points a build at a local `wrangler dev`.
 - **Caching:** a republished mosaic keeps the same path, so the page puts that archive's `version` on the tile URL as
-  `?v=` (`site/app.js`). The Worker caches on the path plus `v` only (`cacheUrl`): a new version is a new cache key,
-  and any other query hits the same entry. Tiles are cached for a day. A 204 (no painting there) uses that same day;
+  `?v=` (`site/app.js`). The Worker caches on the path, plus `v` only when it is the version the area's manifest
+  publishes for that archive (`cacheUrl`, in `src/edge.js`): a new version is a new cache key, and a made-up `v` or any
+  other query hits the plain path's entry. Each isolate re-reads the versions once a minute. Tiles are cached for a day. A 204 (no painting there) uses that same day;
   a 404, including an archive that is not published yet, is cached for a few minutes under the same key, so a client
   cannot force a fresh R2 read by changing the query string.
 - **Docs sync:** a remote area is not checked against `docs/atlas/sync.json` (section 5). Its manifest carries the

@@ -107,13 +107,13 @@ def serve(
     next boundary tries again. The heartbeat is touched after every attempt, including a failed one, so a liveness
     probe still sees a worker that is retrying. A single tick (no `loop`) still raises, for cron.
     """
-    conn: psycopg.Connection | None = connect_db()
+    conn = connect_db()
     try:
         if migrate_first:
             migrate(conn)
         while True:
             try:
-                if conn is None:  # the last reconnect failed: try again on this boundary
+                if conn is None:
                     conn = connect_db()
                 run(conn)
             except Exception as exc:
@@ -125,11 +125,11 @@ def serve(
                         conn.close()
                     except Exception:
                         log.warning("tick_close_failed")
-                    conn = None
                     try:
                         conn = connect_db()
                     except Exception:
                         log.exception("tick_reconnect_failed")
+                        conn = None
             finally:
                 if heartbeat is not None:
                     heartbeat.touch()

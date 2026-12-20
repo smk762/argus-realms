@@ -1,5 +1,7 @@
 """make tiles must not ship a previous export when an area has no bake."""
 
+import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,3 +14,40 @@ def test_a_missing_area_bake_fails_instead_of_keeping_the_previous_export() -> N
     assert "exit 1" in recipe
     assert "TILES_ALLOW_MISSING" in recipe
     assert "removed var/tiles-areas" in recipe
+
+
+def _make(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    cmd = ["make", "-f", str(ROOT / "Makefile"), *args]
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
+
+def _previous_export(tmp_path: Path) -> Path:
+    old = tmp_path / "var" / "tiles-areas" / "iceland"
+    old.mkdir(parents=True)
+    return old
+
+
+def test_a_missing_bake_stops_make_with_its_message(tmp_path: Path) -> None:
+    old = _previous_export(tmp_path)
+    r = _make(tmp_path, "tiles", "AREAS=iceland")
+    assert r.returncode != 0
+    assert "\ntiles: no bake in var/maps/areas/iceland\n" in "\n" + r.stderr  # the message, not a shell syntax error
+    assert old.exists()
+
+
+def test_allow_missing_removes_the_previous_export_and_continues(tmp_path: Path) -> None:
+    old = _previous_export(tmp_path)
+    r = _make(tmp_path, "tiles", "AREAS=iceland", "TILES_ALLOW_MISSING=1")
+    assert r.returncode == 0, r.stderr
+    assert not old.exists()
+
+
+def test_the_deploy_builds_the_fetched_tiles_without_exporting_bakes(tmp_path: Path) -> None:
+    workflow = (ROOT / ".github" / "workflows" / "pages.yml").read_text()
+    runs = re.findall(r"run: make ([^#\n]+)", workflow)
+    assert [t.strip() for t in runs if t.startswith(("tiles", "static"))] == ["tiles-fetch", "static-build"]
+    for targets in runs:
+        r = _make(tmp_path, "-n", *targets.split())
+        assert r.returncode == 0, r.stderr
+        assert "atlas_realms.tiles " not in r.stdout
+        assert "no bake in" not in r.stdout

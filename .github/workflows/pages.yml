@@ -85,7 +85,7 @@ jobs:
 
       # Refuses tiles baked at another argus-atlas commit than docs/atlas/sync.json.
       - if: steps.tiles.outputs.ready == 'true'
-        run: make static
+        run: make static-build # not `static`: that exports the raw bakes, which CI does not have
         env:
           OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
       - if: steps.tiles.outputs.ready == 'true'
@@ -133,11 +133,17 @@ jobs:
             done
             echo "$code $1"; [ "$code" = 200 ]
           }
-          for area in dist/static/tiles/*/; do
-            tile=$(find "$area" -name '*.png' | sort | sed -n 1p)
-            live "$ATLAS/${tile#dist/static/}" || exit 1
-          done
-          for region in arena/dist/tiles/*/; do
-            tile=$(find "$region" -name '*.webp' | sort | sed -n 1p)
-            live "$REALMS/${tile#arena/dist/}" || exit 1
-          done
+          # A folder with no tile, or no folder at all, fails: an empty path would check the site's root instead.
+          tiles() { # <built site> <tile extension> <deployment URL>
+            checked=0
+            for dir in "$1"/tiles/*/; do
+              [ -d "$dir" ] || continue
+              tile=$(find "$dir" -name "*.$2" | sort | sed -n 1p)
+              [ -n "$tile" ] || { echo "::error::no .$2 tile in $dir"; return 1; }
+              live "$3/${tile#"$1"/}" || return 1
+              checked=$((checked + 1))
+            done
+            [ "$checked" -gt 0 ] || { echo "::error::no tile folders in $1/tiles"; return 1; }
+          }
+          tiles dist/static png "$ATLAS" || exit 1
+          tiles arena/dist webp "$REALMS" || exit 1
