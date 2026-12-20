@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from concurrent.futures import Future
 
 import structlog
 
@@ -37,30 +39,23 @@ class BeaconUnavailable(RuntimeError):
     pass
 
 
-def _read(req: urllib.request.Request) -> bytes:
-    """The reply's body, at most `MAX_BODY` + 1 bytes of it, or TimeoutError once `TOTAL` seconds have gone.
+def _within[T](seconds: float, call: Callable[[], T]) -> T:
+    """What `call` returns or raises, or TimeoutError if it takes longer than `seconds`.
 
     Neither urllib nor the name lookup has a limit on the whole exchange, so it runs on a thread of its own, which is
     left behind when the time is up. A daemon thread doesn't keep the worker from exiting, and the proxy ends its
     connection (`tick.proxy.MAX_TUNNEL`).
     """
-    out: list[bytes | Exception] = []
+    done: Future[T] = Future()
 
     def run() -> None:
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-                out.append(resp.read(MAX_BODY + 1))
+            done.set_result(call())
         except Exception as e:  # noqa: BLE001 - raised again by the caller's thread
-            out.append(e)
+            done.set_exception(e)
 
-    thread = threading.Thread(target=run, name="beacon-fetch", daemon=True)
-    thread.start()
-    thread.join(TOTAL)
-    if not out:
-        raise TimeoutError(f"no whole reply within {TOTAL} s")
-    if isinstance(out[0], Exception):
-        raise out[0]
-    return out[0]
+    threading.Thread(target=run, name="beacon-fetch", daemon=True).start()
+    return done.result(seconds)
 
 
 def fetch(r: int, relay: str) -> Beacon | None:
@@ -69,8 +64,13 @@ def fetch(r: int, relay: str) -> Beacon | None:
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:
         raise ValueError(f"refusing a non-http(s) relay: {relay!r}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+
+    def get() -> bytes:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return resp.read(MAX_BODY + 1)
+
     try:
-        raw = _read(req)
+        raw = _within(TOTAL, get)
         if len(raw) > MAX_BODY:
             raise ValueError(f"reply over {MAX_BODY} bytes")
         body = json.loads(raw)
