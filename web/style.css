@@ -21,7 +21,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); }
 #title { top: 10px; left: 52px; padding: 6px 12px 8px; display: flex; flex-direction: column; gap: 6px; }
 .title-row { display: flex; align-items: baseline; gap: 12px; }
 #clock { font-size: 13px; color: var(--quiet); font-variant-numeric: tabular-nums; }
-h1 { font-size: 16px; margin: 0; letter-spacing: 0.02em; }
+h1, .dialog-title { font-size: 16px; margin: 0; letter-spacing: 0.02em; } /* one h1 a page: dialogs use h2 */
 
 #sidebar {
   top: 10px; right: 10px; bottom: calc(var(--bar-h) + 20px); width: 300px;

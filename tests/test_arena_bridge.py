@@ -201,3 +201,33 @@ def test_odds_are_a_read_that_changes_nothing():
             assert 0 <= x["win"] <= 1 and 0 <= x["lost"] <= 1
         seen += len(o["odds"])
     assert seen, "no units on the map to give odds against"
+
+
+@pytest.mark.parametrize("key", ["manifest", "outline"])
+def test_a_region_path_outside_the_root_is_refused(tmp_path, key):
+    root = tmp_path / "data"
+    root.mkdir()
+    for d in (root, tmp_path):
+        (d / "x.json").write_text("{}")
+    region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [region]}))
+    assert load_regions(index, root)[0].outline == (root / "x.json").resolve()
+    for outside in ("../x.json", str(tmp_path / "x.json")):
+        index.write_text(json.dumps({"regions": [{**region, key: outside}]}))
+        with pytest.raises(ValueError, match="outside"):
+            load_regions(index, root)
+
+
+@pytest.mark.parametrize("key", ["manifest", "outline"])
+@pytest.mark.parametrize("rel", [".", "", "x.json\\..\\..\\x.json"])
+def test_a_region_path_that_safe_join_refuses_is_refused(tmp_path, key, rel):
+    """`.` and `` resolve to the root, which `_under` used to accept; a backslash is a Windows separator."""
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "x.json").write_text("{}")
+    region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [{**region, key: rel}]}))
+    with pytest.raises(ValueError, match="outside"):
+        load_regions(index, root)

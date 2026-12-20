@@ -17,6 +17,11 @@ let renaming = null;
 let popup = null, popupUser = null; // the open player card on the map
 const sentNames = new Map();
 
+function forgetSavedGame(err) {
+  // Only a missing session forgets the id. A blip or a 5xx keeps it, so the player can reload into the same game.
+  return String(err && err.message).startsWith("404");
+}
+
 async function api(path, body, keepalive = false) {
   const r = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive,
@@ -905,9 +910,6 @@ function hpBar(u, text) {
 
 function duration(minutes) { return minutes >= 60 ? `${Math.ceil(minutes / 60)} h` : `${minutes} min`; }
 
-// What killing a bot pays: its bounty, from its purse (bounty_base + bounty_per_kill per kill, capped).
-function lootOf(p, u) { return Math.min(p.treasury, 5 + 5 * u.kills, 50); }
-
 // -- player card -------------------------------------------------------------------------------
 
 function showPlayer(userId) {
@@ -942,7 +944,7 @@ function updatePlayer(st) {
     `${p.hexes} hex · ${p.treasury.toFixed(1)} coins`,
     `defence +${Math.round(u.defence_bonus * 100)}% · attack +${Math.round(u.attack_bonus * 100)}%`,
     u.kills ? `${u.kills} kill${u.kills === 1 ? "" : "s"}${bonus ? ` · veteran +${Math.round(bonus * 100)}%` : ""}` : null,
-    p.bot ? `bounty ${lootOf(p, u).toFixed(0)} coins` : null,
+    p.bot ? `bounty ${u.bounty.toFixed(0)} coins` : null,
     u.mode !== "none" ? `mode: ${u.mode.replace("_", " ")}` : u.path.length ? "on the move" : null,
   ];
   facts.replaceChildren(...lines.filter(Boolean).map((t) => Object.assign(document.createElement("div"), { textContent: t })));
@@ -1025,7 +1027,7 @@ function renderPanel(st) {
     icon.alt = u.class;
     icon.title = `${u.class[0].toUpperCase()}${u.class.slice(1)}: ${describe(meta.classes[u.class])}`;
     li.children[1].textContent = p.id === st.you ? `${p.name} (you)` : p.name;
-    li.children[2].textContent = `${p.hexes} hex${u.kills ? ` · ★${u.kills}` : ""}${p.bot ? ` · loot ${lootOf(p, u).toFixed(0)}` : ""}`
+    li.children[2].textContent = `${p.hexes} hex${u.kills ? ` · ★${u.kills}` : ""}${p.bot ? ` · loot ${u.bounty.toFixed(0)}` : ""}`
       + (p.targeted_by.length ? ` · ◎${p.targeted_by.length}` : "");
     if (p.targeted_by.length) li.children[2].title = `Nemesis of ${p.targeted_by.map((h) => names.get(h)).join(", ")}`;
     li.children[3].textContent = p.personality || (u.shield ? "shielded" : "");
@@ -1466,7 +1468,7 @@ async function poll() {
     renderPanel(lastState);
     updatePlayer(lastState);
   } catch (e) {
-    if (String(e.message).startsWith("404")) { store.del("solo"); location.reload(); return; }
+    if (forgetSavedGame(e)) { store.del("solo"); location.reload(); return; }
     toast(`Connection: ${e.message}`);
   }
   setTimeout(poll, POLL_MS);
@@ -1737,7 +1739,13 @@ async function main() {
   wirePanel();
   const saved = store.get("solo");
   if (saved) {
-    try { await begin(saved); return; } catch { store.del("solo"); }
+    try {
+      await begin(saved);
+      return;
+    } catch (e) {
+      if (!forgetSavedGame(e)) throw e;
+      store.del("solo");
+    }
   }
   startDialog();
 }

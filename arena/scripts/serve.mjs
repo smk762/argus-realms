@@ -39,10 +39,19 @@ createServer(async (req, res) => {
   try { if ((await stat(file)).isDirectory()) file = join(file, "index.html"); } catch { /* 404 below */ }
   try {
     const body = await readFile(file);
-    const headers = { "Content-Type": TYPES[extname(file)] || "application/octet-stream" };
-    for (const r of rules) if (r.re.test(url.pathname)) for (const [k, v] of r.h) headers[k] = v;
-    res.writeHead(200, headers).end(body);
+    // Every matching rule counts, and a header two of them set is joined with a comma, as on Pages (two CSPs both apply).
+    const set = new Map();
+    for (const r of rules) if (r.re.test(url.pathname)) for (const [k, v] of r.h) {
+      const name = k.toLowerCase();
+      set.set(name, set.has(name) ? `${set.get(name)}, ${v}` : v);
+    }
+    const type = TYPES[extname(file)] || "application/octet-stream";
+    res.writeHead(200, { "content-type": type, ...Object.fromEntries(set) }).end(body);
   } catch {
-    res.writeHead(404, { "Content-Type": "text/plain" }).end("not found");
+    // Like Pages: a 404.html at the root is the body of every 404 (and without one, Pages would answer 200 with the
+    // home page, so a page that leans on that fallback can't pass here).
+    const page = await readFile(join(root, "404.html")).catch(() => null);
+    if (page) res.writeHead(404, { "Content-Type": TYPES[".html"] }).end(page);
+    else res.writeHead(404, { "Content-Type": "text/plain" }).end("not found");
   }
 }).listen(port, "127.0.0.1", () => console.log(`arena: http://127.0.0.1:${port}/`));

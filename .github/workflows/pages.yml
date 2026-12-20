@@ -31,13 +31,14 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # On the job, so a skipped run never cancels a deploy.
+    # On the job, so a skipped run never takes the group. cancel-in-progress stays false: the atlas and
+    # realms deploys are two steps, and cancelling between them would leave the sites on different tile sets.
     concurrency:
       group: pages-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: check
           prod-from: tag
@@ -73,7 +74,7 @@ jobs:
           path: build/tiles
           key: tiles-${{ hashFiles('data/tiles.lock.json') }}
       - if: steps.tiles.outputs.ready == 'true'
-        run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+        run: uv sync --locked --python 3.12 --extra server --extra dev
       - if: steps.tiles.outputs.ready == 'true'
         run: make test # a dispatch doesn't wait for CI
         env:
@@ -84,7 +85,7 @@ jobs:
 
       # Refuses tiles baked at another argus-atlas commit than docs/atlas/sync.json.
       - if: steps.tiles.outputs.ready == 'true'
-        run: make static
+        run: make static-build # not `static`: that exports the raw bakes, which CI does not have
         env:
           OPSEC_DENYLIST: ${{ secrets.OPSEC_DENYLIST }}
       - if: steps.tiles.outputs.ready == 'true'
@@ -94,7 +95,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: atlas
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -107,7 +108,7 @@ jobs:
 
       - if: steps.tiles.outputs.ready == 'true'
         id: realms
-        uses: smk762/argus-ci/.github/actions/pages-deploy@37fafa6188b3bd433777c97abc1617fa8545f944 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -132,11 +133,17 @@ jobs:
             done
             echo "$code $1"; [ "$code" = 200 ]
           }
-          for area in dist/static/tiles/*/; do
-            tile=$(find "$area" -name '*.png' | sort | sed -n 1p)
-            live "$ATLAS/${tile#dist/static/}" || exit 1
-          done
-          for region in arena/dist/tiles/*/; do
-            tile=$(find "$region" -name '*.webp' | sort | sed -n 1p)
-            live "$REALMS/${tile#arena/dist/}" || exit 1
-          done
+          # A folder with no tile, or no folder at all, fails: an empty path would check the site's root instead.
+          tiles() { # <built site> <tile extension> <deployment URL>
+            checked=0
+            for dir in "$1"/tiles/*/; do
+              [ -d "$dir" ] || continue
+              tile=$(find "$dir" -name "*.$2" | sort | sed -n 1p)
+              [ -n "$tile" ] || { echo "::error::no .$2 tile in $dir"; return 1; }
+              live "$3/${tile#"$1"/}" || return 1
+              checked=$((checked + 1))
+            done
+            [ "$checked" -gt 0 ] || { echo "::error::no tile folders in $1/tiles"; return 1; }
+          }
+          tiles dist/static png "$ATLAS" || exit 1
+          tiles arena/dist webp "$REALMS" || exit 1

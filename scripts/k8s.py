@@ -114,7 +114,7 @@ spec:
           command: ["python", "-m", "atlas_realms.regions", "wait", "$region", "--timeout", "900"]
           env:
             - name: ATLAS_REALMS_DSN
-              value: host=realms-db-rw port=5432 sslmode=require
+              value: host=realms-db-rw port=5432 sslmode=verify-full sslrootcert=/etc/realms-db-ca/ca.crt
             - name: PGUSER
               valueFrom:
                 secretKeyRef:
@@ -137,6 +137,10 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: db-ca
+              mountPath: /etc/realms-db-ca
+              readOnly: true
       containers:
         - name: tick
           image: atlas-realms:unpinned
@@ -153,7 +157,7 @@ spec:
             - /run/realms/heartbeat
           env:
             - name: ATLAS_REALMS_DSN
-              value: host=realms-db-rw port=5432 sslmode=require
+              value: host=realms-db-rw port=5432 sslmode=verify-full sslrootcert=/etc/realms-db-ca/ca.crt
             - name: PGUSER
               valueFrom:
                 secretKeyRef:
@@ -164,6 +168,9 @@ spec:
                 secretKeyRef:
                   name: realms-db-app
                   key: password
+            # urllib sends the drand fetch through the proxy. The pod's NetworkPolicy allows nothing else public.
+            - name: HTTPS_PROXY
+              value: http://realms-beacon-proxy:8112
           # Touched after every tick attempt (60 s apart, each at most ~15 s waiting for drand). Five minutes without
           # one means the loop is stuck: restart it. The state is in the database, so a restart loses nothing.
           livenessProbe:
@@ -191,11 +198,24 @@ spec:
           volumeMounts:
             - name: run
               mountPath: /run/realms
+            - name: db-ca
+              mountPath: /etc/realms-db-ca
+              readOnly: true
       volumes:
         - name: run
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        # CloudNativePG's CA for realms-db, so a client checks it is talking to that server. Only the certificate: the
+        # Secret also holds the CA's key. Mounted as a folder, so a renewed CA reaches running pods.
+        - name: db-ca
+          projected:
+            sources:
+              - secret:
+                  name: realms-db-ca
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
 """
 
 

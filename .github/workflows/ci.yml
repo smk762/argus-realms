@@ -12,6 +12,10 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     env:
       # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
       # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
@@ -23,8 +27,11 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv sync --locked --python "$PYTHON" --extra server --extra dev
+        env:
+          PYTHON: ${{ matrix.python }}
       - run: make lint
+        if: matrix.python == '3.12'
       - run: make test
 
   # The static demo's page checks, without the painted tiles (they are baked on a GPU host and are not in git):
@@ -77,13 +84,17 @@ jobs:
         with:
           path: arena/.cache
           key: pyodide-wheels-${{ hashFiles('arena/package-lock.json') }}
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv sync --locked --python 3.12 --extra server --extra dev
       - run: npm ci --prefix arena
       - run: make arena-test
 
   # Schema and tick tests against Postgres 16 + PostGIS + h3-pg, built from db/Dockerfile.
   db:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     env:
       # Private names the opsec gate refuses (tests/test_atlas_docs.py runs it on this repo's docs and bakes/), kept
       # out of git. Empty (e.g. a PR from a fork, which gets no secrets) skips only the name check.
@@ -95,14 +106,16 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv sync --locked --python "$PYTHON" --extra server --extra dev
+        env:
+          PYTHON: ${{ matrix.python }}
       - run: make db-up
       - run: make test-db
 
   suite-rules:
     # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@v1
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
 
   # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the
   # images built here and pinned by image id, CloudNativePG pinned by version and manifest sha256. The smoke test
@@ -121,7 +134,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - run: uv venv --python 3.12 && uv pip install -e ".[server,dev]"
+      - run: uv sync --locked --python 3.12 --extra server --extra dev
       - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
         with:
           version: v0.33.0

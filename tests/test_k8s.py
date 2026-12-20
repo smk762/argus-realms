@@ -1,11 +1,14 @@
 """The Kubernetes manifests (deploy/k8s/): what must hold without a cluster. CI's `k8s` job deploys them on kind and
 runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
+import argparse
 import copy
+import posixpath
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 import yaml
@@ -143,13 +146,21 @@ def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
     assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
 
 
+def _policy_key(meta: dict) -> str:
+    """A NetworkPolicy's identity: the name, qualified by namespace when the manifest sets one.
+
+    Names are unique per namespace, not cluster-wide, so `default-deny` in two namespaces is two policies."""
+    ns = meta.get("namespace") or ""
+    name = meta["name"]
+    return f"{ns}/{name}" if ns else name
+
+
 def by_name(policies: list[dict]) -> dict[str, dict]:
-    """NetworkPolicy specs by name. Policies are namespaced, so one name in two namespaces would let the later hide
-    the earlier from every check here: a reused name fails instead."""
-    names = [p["metadata"]["name"] for p in policies]
-    reused = sorted({n for n in names if names.count(n) > 1})
+    """NetworkPolicy specs by namespace and name. A name reused inside one namespace hides the earlier policy."""
+    keys = [_policy_key(p["metadata"]) for p in policies]
+    reused = sorted({k for k in keys if keys.count(k) > 1})
     assert not reused, f"NetworkPolicy names used more than once: {reused}"
-    return {p["metadata"]["name"]: p["spec"] for p in policies}
+    return dict(zip(keys, (p["spec"] for p in policies), strict=True))
 
 
 def policy_types(spec: dict) -> list[str]:
@@ -161,7 +172,9 @@ def test_policy_types_default_as_kubernetes_does_and_a_reused_name_fails():
     assert policy_types({"ingress": [{}]}) == ["Ingress"]
     assert policy_types({"egress": [{}]}) == ["Ingress", "Egress"]
     assert policy_types({"policyTypes": ["Egress"]}) == ["Egress"]
-    twice = [{"metadata": {"name": "a", "namespace": ns}, "spec": {}} for ns in ("x", "y")]
+    across = [{"metadata": {"name": "a", "namespace": ns}, "spec": {"ns": ns}} for ns in ("x", "y")]
+    assert by_name(across) == {"x/a": {"ns": "x"}, "y/a": {"ns": "y"}}
+    twice = [{"metadata": {"name": "a", "namespace": "x"}, "spec": {}} for _ in ("one", "two")]
     with pytest.raises(AssertionError, match="used more than once"):
         by_name(twice)
 
@@ -183,7 +196,7 @@ def test_only_db_clients_reach_postgres_and_nothing_reaches_the_workers():
     assert workers
     for name, p in policies.items():
         if "Ingress" in policy_types(p) and p.get("ingress"):
-            assert not any(selects(p["podSelector"], labels) for labels in workers), name
+            assert not any(selects(p.get("podSelector", {}), labels) for labels in workers), name
     for s in of("Service"):
         selector = s["spec"].get("selector")
         assert not selector or not any(selects({"matchLabels": selector}, labels) for labels in workers), s
@@ -205,11 +218,12 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
     so every policy that selects the database pods counts, not only `realms-db-ingress`; and a rule with an empty or
     missing `from` admits every source."""
     problems = []
-    if policies.get("realms-db-ingress", {}).get("podSelector", {}).get("matchLabels") != DB_POD:
+    ingress = policies.get("realms-db-ingress")
+    if ingress is None or not selects(ingress["podSelector"], DB_POD):
         problems.append("realms-db-ingress does not select the realms-db pods")
     sources = []
     for name, p in policies.items():
-        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p["podSelector"], DB_POD):
+        if "Ingress" not in policy_types(p) or not p.get("ingress") or not selects(p.get("podSelector", {}), DB_POD):
             continue
         for rule in p["ingress"]:
             if not rule.get("from"):
@@ -244,6 +258,18 @@ def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
     # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
     untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
     assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
+
+
+def test_a_policy_with_no_pod_selector_is_reported_instead_of_raising():
+    policies = {
+        "realms-db-ingress": {
+            "podSelector": {"matchLabels": DB_POD},
+            "policyTypes": ["Ingress"],
+            "ingress": [{"from": list(DB_PEERS)}],
+        },
+        "bare": {"policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {}}]}]},
+    }
+    assert db_ingress_problems(policies) == ["bare: peer {'podSelector': {}} is not a db client"]
 
 
 def selects(selector: dict, labels: dict) -> bool:
@@ -285,20 +311,52 @@ def liveness_problems(probe: dict | None) -> list[str]:
     /health by any route (httpGet, an exec'd curl, anything that names it)."""
     if not probe:
         return ["no livenessProbe"]
-    return ["the livenessProbe reaches /health"] if "/health" in yaml.safe_dump(probe) else []
+    return ["the livenessProbe reaches /health"] if any("/health" in _spelled(t) for t in _texts(probe)) else []
+
+
+def _texts(node) -> list[str]:
+    """Every string in a probe, and each list of strings joined (an exec command is one string to the shell)."""
+    if isinstance(node, dict):
+        return [t for v in node.values() for t in _texts(v)]
+    if isinstance(node, list):
+        parts = [t for v in node for t in _texts(v)]
+        return parts + [" ".join(str(v) for v in node)]
+    return [str(node)]
+
+
+def _spelled(text: str) -> str:
+    """The text as a server would route it: percent-decoded to a fixed point, lower-cased, slashes and dot-segments
+    collapsed."""
+    while (decoded := unquote(text)) != text:
+        text = decoded
+    return posixpath.normpath(text.lower())
 
 
 def test_the_liveness_check_catches_health_by_any_probe():
     assert liveness_problems(None) == ["no livenessProbe"]
     assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
     for probe in ({"httpGet": {"path": "/health", "port": 8000}},
+                  {"httpGet": {"path": "/%68ealth", "port": 8000}},
+                  {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
+                  {"httpGet": {"path": "/Health", "port": 8000}},
+                  {"httpGet": {"path": "//x/../health", "port": 8000}},
                   {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
 
-def test_the_db_image_tag_starts_with_its_postgres_version():
+def test_the_db_image_tag_starts_with_its_postgres_version(tmp_path, monkeypatch):
     """CloudNativePG reads the server version from the tag and refuses one that doesn't start with it."""
-    assert k8s.postgres_version() == "16.16"
+    tags = {}
+
+    def fake_image_tag(image, prefix=""):
+        tags[image] = f"{image}:{prefix}0123456789ab"
+        return tags[image]
+
+    monkeypatch.setattr(k8s, "image_tag", fake_image_tag)
+    assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path)) == 0
+    db = tags[k8s.DB_IMAGE]
+    assert db.rpartition(":")[2].startswith(k8s.postgres_version() + "-"), db
+    assert f"value: {db}" in (tmp_path / "kustomization.yaml").read_text()
 
 
 def test_the_operator_is_pinned_by_version_and_digest():
@@ -441,3 +499,64 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
     with pytest.raises(SystemExit, match="non-https"):
         k8s.install_cnpg()
     assert not opened
+
+
+def _public_cidrs(policy: dict) -> list[str]:
+    return [
+        peer["ipBlock"]["cidr"]
+        for rule in policy.get("egress", [])
+        for peer in rule.get("to", [])
+        if peer.get("ipBlock")
+    ]
+
+
+def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
+    """Workers hold the database password, so they get no public route. The proxy has the route and no password."""
+    policies = by_name(of("NetworkPolicy"))
+    tick = policies["realms-tick-egress"]
+    assert _public_cidrs(tick) == []
+    proxy_peer = {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "realms-beacon-proxy"}}}
+    assert any(proxy_peer in rule.get("to", []) for rule in tick["egress"])
+    assert _public_cidrs(policies["realms-beacon-proxy-egress"]) == ["0.0.0.0/0"]
+    proxy = dict(pod_specs())["realms-beacon-proxy"]
+    env = proxy["spec"]["containers"][0].get("env") or []
+    assert not any(item["name"] == "PGPASSWORD" for item in env)
+    assert "realms.dragonhound.dev/db-client" not in proxy["metadata"]["labels"]
+    for name, tmpl in pod_specs():
+        if not name.startswith("realms-tick-"):
+            continue
+        tick_env = {item["name"]: item.get("value") for item in tmpl["spec"]["containers"][0]["env"]}
+        assert tick_env["HTTPS_PROXY"] == "http://realms-beacon-proxy:8112", name
+
+
+def test_the_postgres_check_accepts_any_selector_that_selects_the_db_pods():
+    policies = by_name(of("NetworkPolicy"))
+    by_expr = copy.deepcopy(policies)
+    by_expr["realms-db-ingress"]["podSelector"] = {
+        "matchExpressions": [{"key": "cnpg.io/cluster", "operator": "In", "values": ["realms-db"]}]
+    }
+    assert db_ingress_problems(by_expr) == []
+    other = copy.deepcopy(policies)
+    other["realms-db-ingress"]["podSelector"] = {"matchLabels": {"cnpg.io/cluster": "other"}}
+    assert "realms-db-ingress does not select the realms-db pods" in db_ingress_problems(other)
+
+
+def test_every_database_client_verifies_the_servers_certificate():
+    """sslmode=require encrypts without checking who answers: anyone in between could collect the password."""
+    clients = 0
+    for name, tmpl in pod_specs():
+        spec = tmpl["spec"]
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            env = {e["name"]: e.get("value") for e in c.get("env") or []}
+            if "ATLAS_REALMS_DSN" not in env:
+                continue
+            clients += 1
+            dsn = dict(part.split("=", 1) for part in env["ATLAS_REALMS_DSN"].split())
+            assert dsn["sslmode"] == "verify-full", (name, c["name"])
+            folder, _, file = dsn["sslrootcert"].rpartition("/")
+            mount = next(m for m in c["volumeMounts"] if m["mountPath"] == folder)
+            assert mount["readOnly"] is True and "subPath" not in mount  # a subPath would never see a renewed CA
+            sources = next(v for v in spec["volumes"] if v["name"] == mount["name"])["projected"]["sources"]
+            # Only the certificate: the Secret holds the CA's key too.
+            assert sources == [{"secret": {"name": "realms-db-ca", "items": [{"key": "ca.crt", "path": file}]}}]
+    assert clients == 2 + 2 * len(k8s.read_regions())  # the API, the migrate job, each worker and its init container

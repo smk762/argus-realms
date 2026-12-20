@@ -91,6 +91,19 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html has an inline <script>: the CSP allows none")
     if re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/index.html has inline styles: put them in style.css (the CSP allows none)")
+    if len(re.findall(r"<h1\b", html, re.I)) != 1:
+        sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
+
+
+def check_not_found(html: str) -> None:
+    """arena/src/404.html: Pages serves it with a 404 for unknown paths; without it, every path is the home page with
+    a 200 (soft 404s). It must not be indexed or claim the home page as canonical, and it obeys the same CSP."""
+    if not re.search(r'<meta\s+name="robots"\s+content="noindex"', html):
+        sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
+    if re.search(r'rel="canonical"', html):
+        sys.exit("arena/src/404.html must not have a canonical link")
+    if re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>|<style\b|\sstyle=", html, re.I):
+        sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
 
 
 # Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the tag
@@ -183,18 +196,44 @@ def _wheels(lock: dict) -> list[dict]:
     return [pkgs[n] for n in sorted(seen)]
 
 
+class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is a new URL. Refuse one that leaves http(s), which the default handler would follow."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme not in ("http", "https"):
+            raise ValueError(f"refusing a non-http(s) URL: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_opener() -> urllib.request.OpenerDirector:
+    """Handlers for http and https only, so a redirect cannot switch to file:, ftp: or data: either."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _HttpOnlyRedirect(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def download(url: str) -> bytes:
     """The body at an https URL. urllib also opens file:, ftp: and data:, so anything else is refused."""
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"refusing a non-http(s) URL: {url!r}")
-    return urllib.request.urlopen(url, timeout=60).read()  # noqa: S310 - scheme checked above
+    with _http_opener().open(url, timeout=60) as resp:
+        return resp.read()
 
 
 def copy_pyodide(dest: Path) -> list[str]:
     if not PYODIDE.exists():
         sys.exit("arena/node_modules/pyodide is missing: run `npm ci` in arena/")
     version = json.loads((PYODIDE / "package.json").read_text())["version"]
-    dest.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=True)  # a failed fetch leaves the directory; the next run continues
     for f in PYODIDE_CORE:
         shutil.copy2(PYODIDE / f, dest / f)
     lock = json.loads((PYODIDE / "pyodide-lock.json").read_text())
@@ -251,6 +290,13 @@ def python_zip(dest: Path, regions: list[dict]) -> str:
         _add_tree(z, ROOT / "src" / "atlas_realms", "atlas_realms", ("__pycache__", "_version.py"))
         _add_tree(z, _package_dir("argus_atlas"), "argus_atlas", ATLAS_SKIP)
         _add_tree(z, _package_dir("structlog"), "structlog", ("__pycache__",))
+        # arena_bridge joins region paths with argus_cortex.fs. The package __init__ imports backends the browser
+        # doesn't carry, and fs.py is stdlib only, so the zip gets that module and a stub package.
+        fs = importlib.util.find_spec("argus_cortex.fs")
+        if fs is None or fs.origin is None:
+            sys.exit("argus_cortex.fs is not installed here: run `make install` and build with the project venv")
+        _put(z, "argus_cortex/__init__.py", b'"""Packed for the arena: fs.py only."""\n')
+        _put(z, "argus_cortex/fs.py", Path(fs.origin).read_bytes())
         _put(z, "arena_bridge.py", (HERE / "py" / "arena_bridge.py").read_bytes())
         _put(z, "parity_scenario.py", (HERE / "py" / "parity_scenario.py").read_bytes())
         index = []
@@ -291,8 +337,21 @@ def world_manifest(r: dict, tiles: Path | None) -> dict:
     if tiles is None:
         m["styles"], m["placeholder"] = [], True
     else:
+        from argus_cortex.fs import PathRefused, safe_name
+
         have = {s["name"] for s in json.loads((tiles / "manifest.json").read_text())["styles"]}
-        m["styles"] = [s for s in m["styles"] if s["name"] in have and (tiles / s["name"]).is_dir()]
+        kept = []
+        for s in m["styles"]:
+            name = s.get("name")
+            if name not in have:
+                continue
+            try:
+                style = safe_name(name, label="style")
+            except (PathRefused, TypeError):
+                continue
+            if (tiles / style).is_dir():
+                kept.append(s)
+        m["styles"] = kept
         m["placeholder"] = not m["styles"]
     base = f"tiles/{r['id']}"
     m["tile_url"] = base + "/{style}/{z}/{x}/{y}.webp"  # plain files: Pages serves no range requests
@@ -380,6 +439,7 @@ def add_sea(tiles: Path, dest: Path, manifest: dict, prefix: str) -> None:
 def build(out: Path, use_tiles: bool) -> None:
     html = (SRC / "index.html").read_text()
     check_page(html)
+    check_not_found((SRC / "404.html").read_text())
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -462,11 +522,15 @@ def add_chat(chat: Path) -> None:
     if node is None:
         sys.exit("the chat's network is built with node (arena/vendor/agentify-website/scripts/build_network.mjs)")
     build = AGENTIFY / "scripts" / "build_network.mjs"
-    r = subprocess.run(
-        [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        r = subprocess.run(
+            [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit("the chat's network check timed out")
     if r.returncode != 0 or "WARNING" in r.stdout + r.stderr:
         sys.exit(f"the chat's network failed its check:\n{r.stdout}{r.stderr}")
 
@@ -515,8 +579,9 @@ def main() -> None:
     a = p.parse_args()
     if a.check:
         check_page((SRC / "index.html").read_text())
+        check_not_found((SRC / "404.html").read_text())
         assert "wasm-unsafe-eval" in headers()
-        print("arena/: strip, marker, no inline scripts or styles, CSP ok")
+        print("arena/: strip, marker, one h1, a noindex 404 page, no inline scripts or styles, CSP ok")
         return
     build(a.out, a.tiles)
 

@@ -17,6 +17,7 @@ from argus_atlas.addressing import chunk_job_id, neighbour_tiles
 from argus_atlas.mercator import lonlat_to_mercator, tile_bounds, tiles_covering
 
 Tile = tuple[int, int, int]
+WORLD = tile_bounds(0, 0, 0)[2] - tile_bounds(0, 0, 0)[0]  # the width of the Mercator world, metres
 
 __all__ = ["Tile", "at_zoom", "chunk_job_id", "home_chunk", "cell_chunks", "lookahead"]
 
@@ -66,14 +67,22 @@ def cell_chunks(cell: str, z: int) -> list[Tile]:
     """
     boundary = h3.cell_to_boundary(cell)
     found = {_tile_at(lat, lng, z) for lat, lng in [h3.cell_to_latlng(cell), *boundary]}
+    n = 2**z
     xs, ys = [t[1] for t in found], [t[2] for t in found]
-    if max(xs) - min(xs) > 1 or max(ys) - min(ys) > 1:  # wrapped round the antimeridian: no box to search
-        return sorted(found)
     ring = [lonlat_to_mercator(lng, lat) for lat, lng in boundary]
+    lngs = [lng for _, lng in boundary]
+    wrapped = max(lngs) - min(lngs) > 180
+    if wrapped:  # across the antimeridian: search in unwrapped coordinates, the western tiles one world further east
+        xs = [x + n if x < n // 2 else x for x in xs]
+        ring = [(mx + WORLD if mx < 0 else mx, my) for mx, my in ring]
     for x in range(min(xs), max(xs) + 1):
         for y in range(min(ys), max(ys) + 1):
-            if (z, x, y) not in found and _clip_area(ring, tile_bounds(z, x, y)) > 0:
-                found.add((z, x, y))
+            if (z, x % n, y) in found:
+                continue
+            xmin, ymin, xmax, ymax = tile_bounds(z, x % n, y)
+            shift = WORLD if x >= n else 0.0
+            if _clip_area(ring, (xmin + shift, ymin, xmax + shift, ymax)) > 0:
+                found.add((z, x % n, y))
     return sorted(found)
 
 

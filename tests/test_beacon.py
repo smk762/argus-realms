@@ -15,6 +15,26 @@ RANDOMNESS = "9bd369906c3627e9d643ecfd0d7967a8e78e14fd557aa2e6665c89978e2e8e8c"
 PUBLISHED = 1794111501
 
 
+def test_a_round_is_kept_only_when_its_signature_verifies():
+    assert rb.verified(Beacon(ROUND, SIGNATURE))
+    assert not rb.verified(Beacon(ROUND + 1, SIGNATURE))
+    assert not rb.verified(Beacon(0, SIGNATURE))
+    forged = SIGNATURE[:-1] + bytes([SIGNATURE[-1] ^ 0x01])
+    assert not rb.verified(Beacon(ROUND, forged))
+    assert not rb.verified(Beacon(ROUND, SIGNATURE + b"\x00"))
+
+
+def test_fetch_rejects_a_signature_that_only_hashes_to_the_advertised_randomness(monkeypatch):
+    import hashlib
+    import io
+    import json
+
+    forged = SIGNATURE[:-1] + bytes([SIGNATURE[-1] ^ 0x01])
+    body = {"round": ROUND, "signature": forged.hex(), "randomness": hashlib.sha256(forged).hexdigest()}
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(json.dumps(body).encode()))
+    assert tb.fetch(ROUND, "https://relay") is None
+
+
 def test_randomness_is_sha256_of_signature():
     b = Beacon(ROUND, SIGNATURE)
     assert b.randomness.hex() == RANDOMNESS
@@ -130,3 +150,61 @@ def test_fetch_opens_only_http_and_https_relays(monkeypatch, relay):
     with pytest.raises(ValueError, match="non-http"):
         tb.fetch(ROUND, relay)
     assert not opened
+
+
+def test_fetch_never_reads_an_unbounded_body(monkeypatch):
+    import io
+    import json
+
+    reads = []
+    good = json.dumps({"round": ROUND, "signature": SIGNATURE.hex(), "randomness": RANDOMNESS}).encode()
+
+    class Resp(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    # A relay that answers with far more than any beacon reply needs, valid JSON at the front.
+    huge = good + b" " * (4 << 20)
+    monkeypatch.setattr(tb.urllib.request, "urlopen", lambda req, timeout: Resp(huge))
+    assert tb.fetch(ROUND, "https://relay") is None
+    assert reads and all(0 < size <= (1 << 20) + 1 for size in reads)
+
+
+def test_the_proxy_tunnels_only_a_relay_on_443(monkeypatch):
+    import threading
+
+    from atlas_realms.tick import proxy
+
+    opened = []
+
+    def connect(addr, timeout):
+        opened.append(addr)
+        raise OSError("stopped")
+
+    monkeypatch.setattr(proxy.socket, "create_connection", connect)
+    server = proxy.Server(("127.0.0.1", 0), proxy.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        refused = _ask_proxy(port, b"CONNECT evil.example:443 HTTP/1.1\r\n\r\n")
+        allowed = _ask_proxy(port, b"CONNECT api.drand.sh:443 HTTP/1.1\r\n\r\n")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert refused.startswith(b"HTTP/1.1 403")
+    assert allowed.startswith(b"HTTP/1.1 502")
+    assert opened == [("api.drand.sh", 443)]
+    assert proxy.connect_target("CONNECT api.drand.sh:80 HTTP/1.1") is None
+    assert proxy.connect_target("CONNECT 1.2.3.4:443 HTTP/1.1") is None
+
+
+def _ask_proxy(port: int, request: bytes) -> bytes:
+    import socket
+
+    with socket.socket() as sock:
+        sock.settimeout(2)
+        sock.connect(("127.0.0.1", port))
+        sock.sendall(request)
+        return sock.recv(200)

@@ -16,7 +16,7 @@ isn't hosted yet.
 
 - **Repo:** clone `github.com/smk762/argus-realms` and branch off `dev`. Older private clones carry history that must not be pushed here; don't add them as remotes.
 - **Commit identity:** commit as `dragonhound <35845239+smk762@users.noreply.github.com>`, with `TZ=UTC` set so commit times don't carry a local offset.
-- **Python:** `uv` and Python 3.12, then `make install`. This makes a venv with `[server,dev]`.
+- **Python:** `uv` and Python 3.12, then `make install`. This installs `[server,dev]` from `uv.lock`.
 - **Node 22 or newer** (CI uses 22): `npm ci --prefix arena` for the arena build. Pyodide is pinned in `arena/package.json`.
 - **Check:** `make check` runs lint, tests, the static page checks and the arena parity test. This is what CI runs.
 
@@ -79,13 +79,13 @@ Atlas publishes the argus-atlas docs at `/docs/`, and "How it was made" links ea
 
 `.github/workflows/pages.yml` deploys both sites from every `dev` commit that passes CI. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
 
-**Publishing a tile set** (after a bake, on a machine with `var/tiles-areas/` or `var/maps/`):
+**Publishing a tile set** (after a bake, on a machine with `var/maps/`):
 ```bash
 make tiles-pack                      # dist/tiles-<sha>.tar, without patron-only styles, and data/tiles.lock.json
 tag=$(jq -r .tag data/tiles.lock.json)
 gh release create "$tag" "dist/$tag.tar" --target dev --latest=false --title "Map tiles $tag" --notes "Painted tiles for Atlas and Realms."
 ```
-Without the current bakes in `var/maps/`, `make tiles-pack` would first re-export the stale ones over `var/tiles-areas/`: move them aside, or set `MAPS` to an empty folder. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine.
+`make tiles-pack` exports the bakes in `var/maps/` first, and fails if an area has none. To pack the tiles already in `var/tiles-areas/`, run `uv run --no-sync python scripts/tiles_release.py pack --areas "iceland reunion cook-strait"`. Commit `data/tiles.lock.json` with the docs import it belongs to, after the release exists. Each set gets its own tag: never replace a published asset. The release is public. `make tiles-fetch` downloads the set into an empty `var/tiles-areas/` on any machine. Then `make static-build` builds Atlas from it, as CI does.
 
 The manual commands below are the fallback.
 
@@ -190,16 +190,19 @@ kubectl -n realms create secret generic realms-db-app --type=kubernetes.io/basic
 ```
 
 The pods read it as `PGUSER` and `PGPASSWORD`. `ATLAS_REALMS_DSN` only names the host
-(`host=realms-db-rw port=5432 sslmode=require`), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
+(`host=realms-db-rw port=5432 sslmode=verify-full`, with `sslrootcert` pointing at the CA certificate mounted from
+CloudNativePG's Secret `realms-db-ca`, never its key), and `atlas_realms.regions.region_dsn` adds each region's `dbname`,
 so the password never sits in a connection string.
 
 ### Network
 
 Ingress is denied by default. Postgres admits only pods labelled `realms.dragonhound.dev/db-client=true` (the API,
 the workers and the migrate job), its own instances, and the CloudNativePG operator. The workers admit nothing. They
-may reach the database, DNS, and HTTPS on public addresses (the drand relays); the API and the migrate job may reach
-only the database and DNS. k3s enforces NetworkPolicy itself. kind's default CNI does not, so CI's cluster runs
-Calico, and the smoke test fails if a pod without the label can reach Postgres.
+may reach the database, DNS, and the beacon proxy (`realms-beacon-proxy`). That proxy holds no database
+password and is the only pod that may open HTTPS to public addresses; it accepts CONNECT only to the drand
+relays. The API and the migrate job may reach only the database and DNS. k3s enforces NetworkPolicy itself.
+kind's default CNI does not, so CI's cluster runs Calico, and the smoke test fails if a pod without the label
+can reach Postgres.
 
 ### Health
 
@@ -249,6 +252,12 @@ GCP queue, not by `bakes/`) has two layers, `coast` (z11 chunks) and `inland` (z
   `REMOTE_AREAS`, not `AREAS`: it has no export, pack or sea mask. The page reads the manifest when the area is
   chosen and draws each style's layers, coast on top, so a newly published layer shows without a rebuild.
   `--remote-tiles http://127.0.0.1:8787` points a build at a local `wrangler dev`.
+- **Caching:** a republished mosaic keeps the same path, so the page puts that archive's `version` on the tile URL as
+  `?v=` (`site/app.js`). The Worker caches on the path, plus `v` only when it is the version the area's manifest
+  publishes for that archive (`cacheUrl`, in `src/edge.js`): a new version is a new cache key, and a made-up `v` or any
+  other query hits the plain path's entry. Each isolate re-reads the versions once a minute. Tiles are cached for a day. A 204 (no painting there) uses that same day;
+  a 404, including an archive that is not published yet, is cached for a few minutes under the same key, so a client
+  cannot force a fresh R2 read by changing the query string.
 - **Docs sync:** a remote area is not checked against `docs/atlas/sync.json` (section 5). Its manifest carries the
   argus-atlas build of its bake, and "How it was made" names it.
 - **No sea mask yet:** an R2 area's painted sea shows out to its chunks' edge.

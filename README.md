@@ -35,7 +35,7 @@ The page is plain HTML and JavaScript (`site/index.html`, `site/app.js`) with no
 Needs [uv](https://docs.astral.sh/uv/) (Python 3.12), plus Node 22 for the shared-layer check.
 
 ```bash
-make install                                   # venv + editable install with [server,dev]
+make install                                   # [server,dev] from uv.lock
 make static-check                              # page checks only, no tiles needed (CI runs this)
 ```
 

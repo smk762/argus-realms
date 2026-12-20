@@ -25,6 +25,7 @@ import json
 import math
 import os
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -36,6 +37,9 @@ from scipy import ndimage
 
 TILEJSON = "https://tiles.openfreemap.org/planet"
 EARTH = 2 * math.pi * 6378137.0  # metres around the equator, Web Mercator
+# One TileJSON or vector tile. A real OpenMapTiles tile is far smaller; the cap only stops a hostile or
+# misconfigured endpoint from being read until memory is exhausted.
+MAX_TILE_BYTES = 32 * 1024 * 1024
 
 
 CACHE: Path | None = None
@@ -65,16 +69,37 @@ def fetch(url: str) -> bytes:
     return _fetch(url)
 
 
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only when the next hop is still https. urllib follows them by default, including to http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise ValueError(f"refusing a non-https tile URL: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    # Built per call, so the HTTPS handler takes the TLS context current at fetch time.
+    return urllib.request.build_opener(_HttpsOnlyRedirect).open(req, timeout=timeout)
+
+
 def _fetch(url: str) -> bytes:
     # The tile URL template comes from the TileJSON's reply, and urllib also opens file:// and ftp://: only https.
+    # The same check on every redirect: an https URL can 302 to http, or to another host.
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ValueError(f"refusing a non-https tile URL: {url!r}")
     req = urllib.request.Request(url, headers={"User-Agent": "atlas-realms sea mask"})
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.read()
-        except OSError:
+            with _open(req, timeout=30) as r:
+                data = r.read(MAX_TILE_BYTES + 1)
+                if len(data) > MAX_TILE_BYTES:
+                    raise ValueError(f"tile response exceeds {MAX_TILE_BYTES} bytes: {url!r}")
+                return data
+        except OSError as err:
+            # HTTPError is an OSError. A 4xx other than 408/429 will not succeed on retry.
+            if isinstance(err, urllib.error.HTTPError) and 400 <= err.code < 500 and err.code not in (408, 429):
+                raise
             if attempt == 3:
                 raise
             time.sleep(2**attempt)

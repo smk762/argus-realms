@@ -261,9 +261,17 @@ test("the confirmation shows the engine's own prices, and refuses what can't be 
   assert.match((await actions.reviewDetails("buy_city", { hex: a.place })).refusal, /not for sale/);
   assert.match((await actions.reviewDetails("repair", { hex: a.place })).refusal, /not one of your cities/);
   assert.match((await actions.reviewDetails("hire", { bot: st.you, kind: "guard" })).refusal, /not a bot/);
-  globalThis.document = { URL: `${BASE}/` };
-  await assert.rejects(mount.review([{ action: "repair", origin: BASE, effect: "irreversible", arguments: { hex: a.place } }]),
-    /not one of your cities/);
+  // mount.review reads document.URL. Put back whatever was there so later tests don't see a document.
+  const previousDocument = globalThis.document;
+  const hadDocument = Object.hasOwn(globalThis, "document");
+  try {
+    globalThis.document = { URL: `${BASE}/` };
+    await assert.rejects(mount.review([{ action: "repair", origin: BASE, effect: "irreversible", arguments: { hex: a.place } }]),
+      /not one of your cities/);
+  } finally {
+    if (hadDocument) globalThis.document = previousDocument;
+    else delete globalThis.document;
+  }
 });
 
 test("a coin-spending order carries the price the player confirmed, and none goes without one", async () => {
@@ -318,6 +326,15 @@ test("every model call stays within a budget the player's key can afford", async
   const model = new ScriptedModel([{ text: "Hello." }]);
   await rt.runner.runAgent(ctx(model, async () => true), network.findFrontMan(), "hi", null, []);
   const sent = model.calls[0];
-  const chars = sent.messages[0].content.length + JSON.stringify(sent.tools).length;
+  const chars = promptChars(sent);
   assert.ok(chars <= 20000, `each model call sends ${chars} characters of prompt and tools`);
 });
+
+function promptChars(sent) {
+  const messages = (sent.messages || []).reduce((n, m) => {
+    const content = m && m.content;
+    const text = typeof content === "string" ? content : JSON.stringify(content ?? "");
+    return n + text.length;
+  }, 0);
+  return messages + JSON.stringify(sent.tools ?? []).length;
+}

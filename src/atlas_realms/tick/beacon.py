@@ -15,7 +15,7 @@ import urllib.request
 
 import structlog
 
-from atlas_realms.rules.beacon import CHAIN_HASH, Beacon, matches, round_after, round_time
+from atlas_realms.rules.beacon import CHAIN_HASH, Beacon, matches, round_after, round_time, verified
 
 log = structlog.get_logger()
 
@@ -28,6 +28,7 @@ RELAYS = (
 WAIT = 10.0  # seconds past the round's publish time before giving up
 TIMEOUT = 3.0  # per request
 USER_AGENT = "atlas-realms-tick"
+MAX_BODY = 1 << 20  # bytes; a beacon reply is a few hundred, so a bigger body is a misbehaving relay
 
 
 class BeaconUnavailable(RuntimeError):
@@ -42,13 +43,16 @@ def fetch(r: int, relay: str) -> Beacon | None:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            body = json.load(resp)
+            raw = resp.read(MAX_BODY + 1)  # the timeout bounds each socket read, not the whole transfer
+        if len(raw) > MAX_BODY:
+            raise ValueError(f"reply over {MAX_BODY} bytes")
+        body = json.loads(raw)
     except (OSError, http.client.HTTPException, ValueError) as e:  # URLError and timeouts are OSErrors
         log.debug("beacon_fetch_failed", relay=relay, round=r, error=str(e))
         return None
     try:
         b = Beacon(round=int(body["round"]), signature=bytes.fromhex(body["signature"]))
-        ok = b.round == r and matches(b, body["randomness"])
+        ok = b.round == r and matches(b, body["randomness"]) and verified(b)
     except (AttributeError, KeyError, TypeError, ValueError):
         ok = False
     if not ok:

@@ -153,6 +153,38 @@ def _sha256(text: str) -> str:
 BEACON = "https://static.cloudflareinsights.com"
 
 
+_TAG = re.compile(r"<(script|link)\b[^>]*>", re.I | re.S)
+_ATTR = re.compile(r"""([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", re.I)
+_OFF_ORIGIN = re.compile(r"(https?:)?//")
+_LOADS = {"stylesheet", "preload", "modulepreload"}
+
+
+def _attrs(tag: str) -> dict[str, str]:
+    return {
+        m.group(1).lower(): next(g for g in m.group(2, 3, 4) if g is not None) for m in _ATTR.finditer(tag)
+    }
+
+
+def off_origin_without_integrity(html: str) -> list[str]:
+    """CDN script and stylesheet tags with no integrity attribute.
+
+    `rel` may be double-quoted, single-quoted or bare, and a tag split over lines still counts. A preload or
+    modulepreload of an off-origin URL is included; a preconnect is not.
+    """
+    missing = []
+    for m in _TAG.finditer(html):
+        tag = m.group(0)
+        attrs = _attrs(tag)
+        url = attrs.get("src") or attrs.get("href") or ""
+        if not _OFF_ORIGIN.match(url):
+            continue
+        rels = set(attrs.get("rel", "").lower().split())
+        loads = m.group(1).lower() == "script" or bool(rels & _LOADS)
+        if loads and "integrity" not in attrs:
+            missing.append(tag)
+    return missing
+
+
 def security_headers(html: str, *others: str, tile_origins: tuple[str, ...] = ()) -> str:
     """Response headers for every path: a CSP that hashes the pages' inline <style>s (index.html, then any other page
     such as the docs page, whose inlined vendored stylesheets hash the same), plus the companion headers.
@@ -363,6 +395,8 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
         manifest = json.loads(manifest_path.read_text())
         bakes = public_bakes(manifest)
         public = list(bakes)
+        if not public:
+            sys.exit(f"{area['id']}: no public style exported")
         have_all: set[str] = set()  # every public style's tiles: what the sea mask must have been made for
         for name in public:
             shutil.copytree(src / name, out / "tiles" / area["id"] / name)
@@ -411,7 +445,9 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
     local = [a for a in listing if not a.get("remote")]
     if not local:
         sys.exit("no exported area: the og.jpg card is rendered from one")
-    first = local[0]
+    first = next((a for a in local if a.get("styles")), None)
+    if first is None:
+        sys.exit("no exported area with a public style: the og.jpg card is rendered from one")
     render_og(tiles / first["id"], first["styles"][0], first["frame"], out / "og.jpg", z=first["chunk_zoom"] + 1)
     count, size = check_limits(out)
     print(f"{out}: {count} files, {size / 1024 / 1024:.1f} MiB, areas {', '.join(a['id'] for a in listing)}")

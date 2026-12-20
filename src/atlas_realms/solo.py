@@ -23,6 +23,7 @@ from atlas_realms.seed import land_cells, plan_hexes, ready_chunks
 from atlas_realms.tick.engine import (
     SERVICES,
     BattleRecord,
+    bounty_of,
     city_price,
     coins_shown,
     contract_ticks,
@@ -291,6 +292,7 @@ class Session:
                     "pursue": u.pursue,
                     "hunting": u.hunting,
                     "hunt_left": hunt_left(u, w.tick, t),  # minutes of hunt mode left today
+                    "bounty": bounty_of(w.users[u.user_id].treasury, u.kills, t) / 1000,  # coins, if it falls
                 }
                 for u in sorted(w.units.values(), key=lambda u: u.id)
             ],

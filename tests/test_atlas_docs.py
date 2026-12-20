@@ -328,7 +328,7 @@ def test_the_export_summarises_each_styles_bakes() -> None:
     assert s["commands"] == ["dem", "osm", "chunk", "labels"]
     assert s["atlas"] == [gen] and s["lora"] == []
     old = bake_summary([{**job(31, None), "sources": None}])  # a bake from before argus-atlas 0.4
-    assert old["atlas"] == [{"version": None, "commit": None}] and old["commands"] == ["chunk"]
+    assert old["atlas"] == [] and old["commands"] == ["chunk"]
 
 
 def test_the_record_refuses_a_doc_outside_the_allowlist_or_vendored_elsewhere(atlas: Path, vendor: Path) -> None:
@@ -388,8 +388,47 @@ def test_links_to_a_docs_title_and_its_namesakes_land_as_on_github(atlas: Path, 
     monkeypatch.setattr(ad, "DOCS", docs)
     record = {"atlas": {"commit": COMMIT}, "files": {"docs/g.md": {"as": "g.md"}}}
     html = ad.render(record, vendor).html
-    again = re.search(r'<h3 id="([^"]+)">Guide</h3>', html).group(1)
-    assert 'href="#g"' in html and f'href="#{again}"' in html, html
+    # GitHub's later "Guide" is #guide-1. On this page the title carries the doc id, and every other heading is
+    # `<doc>-<github-anchor>`, so the namesake is #g-guide-1. Check those tags themselves: a bare href substring can
+    # match the H1 id or other markup, and tying the h3 id to whatever href is present passes if both are wrong.
+    assert '<h2 id="g">Guide</h2>' in html, html
+    assert '<h3 id="g-guide-1">Guide</h3>' in html, html
+    assert '<a href="#g">top</a>' in html, html  # rewritten from #guide
+    assert '<a href="#g-guide-1">again</a>' in html, html  # rewritten from #guide-1
+
+
+def test_heading_slugs_and_toc_use_rendered_text_not_raw_markdown(vendor: Path, monkeypatch) -> None:
+    """GitHub builds heading anchors from rendered text, stripping link targets, emphasis markers and entities."""
+    docs = [ad.Doc("g", "docs/g.md", "Guide"), ad.Doc("other", "docs/other.md", "Other")]
+    vendor.mkdir(parents=True, exist_ok=True)
+    (vendor / "g.md").write_text(
+        "# *The* [Guide](https://example.org)\n\n"
+        "[top](#the-guide) [jump](#chunks--tiles) [cli](#argus-atlas-cli)\n\n"
+        "## [Chunks](other.md) &amp; *tiles*\n\n"
+        "## `argus-atlas` **CLI**\n"
+    )
+    (vendor / "other.md").write_text("# Other\n\n[see](g.md#chunks--tiles)\n")
+    monkeypatch.setattr(ad, "DOCS", docs)
+    record = {
+        "atlas": {"commit": COMMIT, "version": "0.3.1"},
+        "files": {"docs/g.md": {"as": "g.md"}, "docs/other.md": {"as": "other.md"}},
+    }
+    rendered = ad.render(record, vendor)
+    assert "g-chunks--tiles" in rendered.anchors
+    assert "g-argus-atlas-cli" in rendered.anchors
+    assert 'href="#g"' in rendered.html
+    assert rendered.html.count('href="#g-chunks--tiles"') == 2
+    assert 'href="#g-argus-atlas-cli"' in rendered.html
+    linked = set(re.findall(r'href="#([^"]+)"', rendered.html))
+    assert linked <= rendered.anchors, linked - rendered.anchors
+    assert rendered.toc[0] == (
+        "g",
+        "Guide",
+        [("g-chunks--tiles", "Chunks & tiles"), ("g-argus-atlas-cli", "argus-atlas CLI")],
+    )
+    page_html = ad.page(record, rendered, "<nav>strip</nav>")
+    assert '<a href="#g-chunks--tiles">Chunks &amp; tiles</a>' in page_html
+    assert '<a href="#g-argus-atlas-cli">argus-atlas CLI</a>' in page_html
 
 
 def test_a_setext_title_is_not_doubled(atlas: Path, vendor: Path) -> None:

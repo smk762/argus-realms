@@ -123,8 +123,12 @@ def opsec_findings(text: str) -> list[str]:
 # --- import ---------------------------------------------------------------------------------------------------
 
 
+GIT_TIMEOUT = 120  # seconds; a local git command
+UVX_TIMEOUT = 300  # it may download setuptools-scm first
+
+
 def _git(repo: Path, *args: str, binary: bool = False) -> str | bytes:
-    out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, timeout=GIT_TIMEOUT)
     return out.stdout if binary else out.stdout.decode().strip()
 
 
@@ -135,7 +139,7 @@ def atlas_version(repo: Path, commit: str) -> str:
         _git(repo, "worktree", "add", "--detach", "--quiet", str(tree), commit)
         try:
             cmd = ["uvx", "--quiet", "--from", SETUPTOOLS_SCM, "python", "-m", "setuptools_scm", "--root", str(tree)]
-            return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+            return subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=UVX_TIMEOUT).stdout.strip()
         finally:
             _git(repo, "worktree", "remove", "--force", str(tree))
 
@@ -355,7 +359,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
         for i, tok in enumerate(tokens):
             if tok.type != "heading_open":
                 continue
-            title = tokens[i + 1].content
+            title = "".join(c.content for c in (tokens[i + 1].children or ()) if c.type in ("text", "code_inline"))
             level = int(tok.tag[1])
             if level == 1 and first:
                 anchor = doc.id  # the doc's own title names its section
@@ -376,7 +380,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
                 assigned.setdefault((doc.id, local), anchor)
                 taken.add(anchor)
                 if level == 2:
-                    heads.append((anchor, re.sub(r"`", "", title)))
+                    heads.append((anchor, title))
             first = False
             tok.attrSet("id", anchor)
             anchors.add(anchor)

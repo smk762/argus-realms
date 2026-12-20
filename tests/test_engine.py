@@ -746,6 +746,24 @@ def test_the_target_can_buy_a_mercenary_off_with_double_its_price():
     assert 0 < refund < price  # paid back for the minutes it didn't serve
 
 
+def test_only_a_mercenary_that_starts_now_can_buy_a_contract_off():
+    w = services_world()
+    out = step(w, [hire(1, 2, "merc", target=3)])
+    price = out.world.contracts[1].price
+    offer = 2 * price // 1000
+    out = step(out.world, [hire(3, 2, "guard", 121, offer=offer)])
+    assert out.order_results[121] == "ok"
+    assert out.world.contracts[1].status == "active"  # a guard does not buy the hunt off
+    guard = out.world.contracts[2]
+    assert guard.kind == "guard" and guard.status == "queued"
+    later = out.world.tick + 10
+    out = step(out.world, [hire(3, 2, "merc", 122, offer=offer, target=1, start=later)])
+    assert out.order_results[122] == "ok"
+    assert out.world.contracts[1].status == "active"  # a future start waits; it does not switch sides now
+    queued = out.world.contracts[3]
+    assert queued.status == "queued" and queued.start == later and queued.kind == "merc"
+
+
 def test_a_bot_on_the_job_splits_its_loot_with_the_hirer():
     w = services_world()
     w.units[3].hex = RING1[0]
@@ -796,9 +814,10 @@ def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():
     out = step(w, [hire(1, 2, "guard", max_price=confirmed["hire_guard"]),
                    Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2], "max_price": confirmed["buy_city"]}, seq=130)])  # fmt: skip
     assert out.order_results == {120: "ok", 130: "ok"}
-    paid = [e for e in out.ledger if e.user_id == 1 and e.amount < 0]
-    assert len(paid) == 2 and all(-e.amount <= max(confirmed.values()) * 1000 for e in paid)
-    assert -sum(e.amount for e in paid) <= sum(confirmed.values()) * 1000
+    paid = sorted((e.reason, -e.amount) for e in out.ledger if e.user_id == 1 and e.amount < 0)
+    assert [reason for reason, _ in paid] == ["buy_city", "hire:guard"]
+    (_, city_paid), (_, guard_paid) = paid  # each order against its own price, not the larger of the two
+    assert city_paid <= confirmed["buy_city"] * 1000 and guard_paid <= confirmed["hire_guard"] * 1000
 
 
 def test_a_confirmed_price_below_the_charge_is_refused_however_close():

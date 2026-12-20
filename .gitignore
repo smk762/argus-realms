@@ -6,6 +6,8 @@ build/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+# Hypothesis's local example database (property tests)
+.hypothesis/
 # hatch-vcs writes this at build time (version derived from git tags)
 src/atlas_realms/_version.py
 

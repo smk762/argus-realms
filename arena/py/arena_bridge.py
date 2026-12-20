@@ -54,6 +54,7 @@ def _stub_db_driver() -> None:
 
 _stub_db_driver()
 
+from argus_cortex.fs import safe_join  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from atlas_realms.news import STRAIT  # noqa: E402
@@ -79,14 +80,22 @@ class Region:
         return {"id": self.id, "title": self.title}
 
 
+def _under(root: Path, rel: str) -> Path:
+    """`rel`, a path read from the index, under `root`; one that leaves it is refused."""
+    try:
+        return safe_join(root, rel, label="regions")
+    except ValueError as exc:
+        raise ValueError(f"regions: {rel!r} is outside {root}") from exc
+
+
 def load_regions(index: Path, root: Path) -> list[Region]:
     """The regions listed in `index` (arena/regions.json, or the build's copy in the zip): [{id, title, manifest,
     outline, spawns}], the paths relative to `root`. The first is the default."""
     out = []
     for r in json.loads(index.read_text())["regions"]:
-        manifest = json.loads((root / r["manifest"]).read_text())
+        manifest = json.loads(_under(root, r["manifest"]).read_text())
         spawns = tuple((float(lat), float(lng)) for lat, lng in r["spawns"])
-        out.append(Region(r["id"], r["title"], manifest, root / r["outline"], spawns, r.get("news")))
+        out.append(Region(r["id"], r["title"], manifest, _under(root, r["outline"]), spawns, r.get("news")))
     return out
 
 

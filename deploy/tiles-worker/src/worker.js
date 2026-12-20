@@ -11,6 +11,7 @@
 // tile URLs, so a re-published mosaic is seen at once, and the pmtiles reader drops a cached header when the
 // object's etag changes.
 import { EtagMismatch, PMTiles, ResolvedValueCache } from "pmtiles";
+import { cacheUrl, publishedVersion } from "./edge.js";
 
 const AREAS = new Set(["aus"]);
 const TILE = /^\/([a-z]+)\/(coast|inland)-([a-z]+)\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/;
@@ -27,7 +28,7 @@ export function route(path) {
     const [, area, layer, style, z, x, y] = m;
     const [zi, xi, yi] = [Number(z), Number(x), Number(y)];
     if (!AREAS.has(area) || zi > 22 || xi >= 2 ** zi || yi >= 2 ** zi) return null;
-    return { kind: "tile", key: `${area}/mosaic/${layer}-${style}.pmtiles`, z: zi, x: xi, y: yi };
+    return { kind: "tile", area, archive: `${layer}-${style}`, key: `${area}/mosaic/${layer}-${style}.pmtiles`, z: zi, x: xi, y: yi };
   }
   m = FILE.exec(path);
   if (m && AREAS.has(m[1])) return { kind: "file", key: `${m[1]}/mosaic/${m[2]}` };
@@ -111,11 +112,19 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Max-Age": "86400" } });
     if (req.method !== "GET" && req.method !== "HEAD") return reply("method not allowed\n", 405, "text/plain", 0);
     const edge = caches.default;
-    const key = new Request(req.url, { method: "GET" });
-    const hit = await edge.match(key);
-    if (hit) return req.method === "HEAD" ? new Response(null, hit) : hit;
-    const res = await serve(req, env);
-    if ([200, 204, 404].includes(res.status)) ctx.waitUntil(edge.put(key, res.clone()));
-    return req.method === "HEAD" ? new Response(null, res) : res;
+    const url = new URL(req.url);
+    const r = route(url.pathname);
+    const asked = r?.kind === "tile" ? url.searchParams.get("v") : null;
+    const version = asked === null ? null : await publishedVersion(env.MAPS, r.area, r.archive);
+    const key = new Request(cacheUrl(req.url, version), { method: "GET" });
+    let res = await edge.match(key);
+    if (!res) {
+      res = await serve(req, env);
+      if ([200, 204, 404].includes(res.status)) ctx.waitUntil(edge.put(key, res.clone()));
+    }
+    res = new Response(req.method === "HEAD" ? null : res.body, res);
+    // Not the published version, or one published in the last minute: don't let a browser keep this answer for a day.
+    if (asked !== version) res.headers.set("Cache-Control", `public, max-age=${FILE_TTL}`);
+    return res;
   },
 };
