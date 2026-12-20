@@ -130,8 +130,9 @@ def test_bytes_after_the_connect_head_are_forwarded(monkeypatch):
             if not chunk:
                 break
             reply += chunk
-        assert b"200" in reply
-        assert client.recv(16) == b"ok"
+        head, _, body = reply.partition(b"\r\n\r\n")
+        assert b"200" in head
+        assert (body or client.recv(16)) == b"ok"  # the relay's bytes may arrive together with the head
         client.close()
         for _ in range(20):
             if "data" in got:
