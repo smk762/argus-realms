@@ -1,0 +1,94 @@
+name: Release
+
+# A v* tag publishes the shared world's image to GHCR and then a GitHub Release whose notes are the version's
+# CHANGELOG.md section. The sites deploy from the same tag on their own (pages.yml). A tile set's tag (tiles-<sha>)
+# doesn't match, so it releases nothing here.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    # First, so a tag without a CHANGELOG section publishes nothing at all.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release_notes.py "$GITHUB_REF_NAME"
+
+  image:
+    needs: notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/smk762/argus-realms
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build -t "$IMAGE:build" --build-arg "VERSION=${GITHUB_REF_NAME#v}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
+            --label "org.opencontainers.image.licenses=MIT" .
+      - name: The image reports the tag's version
+        # Compared as PEP 440 versions: a v0.3.0-rc1 tag reports 0.3.0rc1.
+        run: |
+          docker run --rm -i -e "WANT=${GITHUB_REF_NAME#v}" "$IMAGE:build" python - <<'PY'
+          import os
+          import sys
+
+          from pip._vendor.packaging.version import Version
+
+          from atlas_realms import __version__
+
+          print(f"image reports {__version__}, tag is {os.environ['WANT']}")
+          sys.exit(Version(__version__) != Version(os.environ["WANT"]))
+          PY
+      - name: Push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version="${GITHUB_REF_NAME#v}"
+          tags="$version"
+          # Only a final vX.Y.Z moves X.Y and latest, so a release candidate never reaches anyone who didn't ask for it.
+          if echo "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then tags="$tags ${version%.*} latest"; fi
+          for tag in $tags; do
+            docker tag "$IMAGE:build" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+
+  github-release:
+    # Last, so a Release only appears once its image can be pulled.
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then # a re-run, or a Release made by hand
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          elif echo "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          else
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
+          fi
