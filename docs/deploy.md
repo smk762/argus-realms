@@ -46,7 +46,7 @@ Bakes run the argus-atlas Docker image on the GPU host. They need ComfyUI answer
 
    Queueing needs the broker in `admission: enforce`; in `observe` iris grants every lease at once, and the runner warns. Without iris, run a plan directly (`bash bakes/<area>.sh`) when the GPU is idle.
 4. **New styles:** a style is an argus-atlas recipe in `$ATLAS_HOST/recipes/`. The seven presets are antique, tolkien, imhof, watercolor, cyberpunk, minecraft and pixel. A new theme is a new recipe; keep `"z_factor": "auto"` and `"vertical_exaggeration": 1` as the other recipes do.
-5. **argus-atlas version:** the bakes use the image built at the docs' commit (§5); this repo's pip pin (`argus-atlas>=0.4.1,<0.5`, for chunk addressing in the game, from the light `argus_atlas.addressing`) is separate. Chunks of different reliefs or builds can't be neighbours, so every area and style is baked with one build.
+5. **argus-atlas version:** the bakes use the image built at the docs' commit (§5); this repo's pip pin (`argus-atlas>=0.6,<0.7`, for chunk addressing in the game, from the light `argus_atlas.addressing`) is separate. Chunks of different reliefs or builds can't be neighbours, so every area and style is baked with one build.
 
 ## 4. Adding an area to Atlas
 
@@ -214,9 +214,8 @@ the database check. The liveness probe is a TCP check, because `/health` is 503 
 A worker touches a heartbeat file after every tick attempt, and its liveness probe restarts it after five minutes
 without one.
 
-`/health` is written by hand for now. argus-atlas 0.5 pins `argus-cortex<0.15`, which has no
-`argus_cortex.service.install_health`. Switch to `install_health` once argus-atlas 0.6 (cortex 0.16) is released;
-the route carries a `nosemgrep: handrolled-health` comment that says so.
+The route is `argus_cortex.service.install_health`, the one every Argus service uses. `starting` is 503 with
+`?checks=0` too, and a region's check is cached for 10 seconds.
 
 ### CI
 
