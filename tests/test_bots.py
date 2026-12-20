@@ -251,3 +251,17 @@ def test_order_results_are_kept_to_a_window():
     assert len(s.results) == RESULTS
     assert min(s.results) > 2 * MAX_PENDING  # the newest are kept
     assert len(s.state()["results"]) == 10
+
+
+@pytest.mark.parametrize(
+    "treasury, kills, coins",
+    [(12_000, 3, 12.0), (100_000, 3, 20.0), (100_000, 0, 5.0), (100_000, 20, 50.0), (3_000, 0, 3.0)],
+)
+def test_the_state_shows_the_bounty_a_kill_pays(treasury, kills, coins):
+    # The client shows the bounty from the state (bounty_base + bounty_per_kill x kills, capped at bounty_cap and at
+    # the purse), so the figure can't drift from what the engine pays.
+    s = Session.new(world_with(spawn=CENTRE), "test", roster=("settler",))
+    s.world.units[2].kills = kills  # the roster's bot is id 2
+    s.world.users[2].treasury = treasury
+    shown = {u["id"]: u for u in s.state()["units"]}[2]
+    assert shown["bounty"] == coins
