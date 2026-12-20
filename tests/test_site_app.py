@@ -74,3 +74,34 @@ def test_a_stale_areas_failure_leaves_the_area_chosen_since():
     assert result["layers"] == ["paint-b"]  # B's painted layer is not removed
     assert result["styles"] == 1  # nor its style buttons
     assert ["fitBounds", "B"] not in result["log"] and not any(e[0] == "removeLayer" for e in result["log"])
+
+
+# B is shown, with its camera limits; then a switch to A fails. The camera still has to reach A's frame.
+LIMITS_HARNESS = """
+const limits = { MaxBounds: "B", MinZoom: 5, MaxZoom: 9 };
+const fitted = [];
+const node = () => ({ children: [], replaceChildren() {}, textContent: "" });
+const $ = node;
+const store = { set() {} };
+const history = { replaceState() {} };
+const map = new Proxy({}, { get: (_, name) => (value) => {
+  if (name === "fitBounds") fitted.push({ frame: value, limits: { ...limits } });
+  else if (name.startsWith("set") && name.slice(3) in limits) limits[name.slice(3)] = value;
+} });
+const padding = () => 0;
+const byId = { a: { id: "a", frame: "A", styles: ["x"] }, b: { id: "b", frame: "B", styles: ["y"] } };
+const ready = () => Promise.reject(new Error("A's tiles are unreachable"));
+let layers = [], area = byId.b, chosen, nameLayers = [];
+const clearNames = () => {};
+console.warn = () => {};
+__CHOOSE__
+chooseArea("a").then(() => process.stdout.write(JSON.stringify(fitted)));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_failed_area_is_framed_without_the_previous_areas_camera_limits():
+    choose_area = function_source(APP.read_text(), "async function chooseArea(id) {")
+    script = LIMITS_HARNESS.replace("__CHOOSE__", choose_area)
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True, timeout=60).stdout
+    assert json.loads(out) == [{"frame": "A", "limits": {"MaxBounds": None, "MinZoom": None, "MaxZoom": None}}]

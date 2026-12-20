@@ -288,6 +288,10 @@
       if (area.id !== id) return; // a stale area's failure must not wipe the one chosen since
       for (const id of layers) { map.removeLayer(id); map.removeSource(id); }
       layers = [];
+      // Lift the previous area's limits first, as showArea does: they would hold the camera near that area.
+      map.setMaxBounds(null);
+      map.setMinZoom(null);
+      map.setMaxZoom(null);
       map.fitBounds(area.frame, { padding: padding() });
       $("styles").replaceChildren();
       $("made-steps").replaceChildren();
