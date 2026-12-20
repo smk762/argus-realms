@@ -329,7 +329,8 @@ def _spelled(text: str) -> str:
     collapsed."""
     while (decoded := unquote(text)) != text:
         text = decoded
-    return posixpath.normpath(text.lower())
+    # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
+    return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
 
 def test_the_liveness_check_catches_health_by_any_probe():
@@ -340,6 +341,7 @@ def test_the_liveness_check_catches_health_by_any_probe():
                   {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
                   {"httpGet": {"path": "/Health", "port": 8000}},
                   {"httpGet": {"path": "//x/../health", "port": 8000}},
+                  {"httpGet": {"path": "//health", "port": 8000}},
                   {"exec": {"command": ["curl", "-f", "http://127.0.0.1:8000/health"]}}):  # fmt: skip
         assert liveness_problems(probe) == ["the livenessProbe reaches /health"], probe
 
@@ -502,12 +504,21 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
 
 
 def _public_cidrs(policy: dict) -> list[str]:
-    return [
-        peer["ipBlock"]["cidr"]
-        for rule in policy.get("egress", [])
-        for peer in rule.get("to", [])
-        if peer.get("ipBlock")
-    ]
+    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination."""
+    out = []
+    for rule in policy.get("egress") or []:
+        if not rule.get("to"):
+            out.append("0.0.0.0/0")
+        out += [peer["ipBlock"]["cidr"] for peer in rule.get("to") or [] if peer.get("ipBlock")]
+    return out
+
+
+@pytest.mark.parametrize("rule", [{}, {"to": []}, {"to": None}, {"ports": [{"port": 443}]}])
+def test_an_egress_rule_without_a_destination_counts_as_public(rule):
+    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0"]
+    in_cluster = {"to": [{"podSelector": {}}]}
+    assert _public_cidrs({"egress": [in_cluster]}) == []
+    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
@@ -539,3 +550,24 @@ def test_the_postgres_check_accepts_any_selector_that_selects_the_db_pods():
     other = copy.deepcopy(policies)
     other["realms-db-ingress"]["podSelector"] = {"matchLabels": {"cnpg.io/cluster": "other"}}
     assert "realms-db-ingress does not select the realms-db pods" in db_ingress_problems(other)
+
+
+def test_every_database_client_verifies_the_servers_certificate():
+    """sslmode=require encrypts without checking who answers: anyone in between could collect the password."""
+    clients = 0
+    for name, tmpl in pod_specs():
+        spec = tmpl["spec"]
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            env = {e["name"]: e.get("value") for e in c.get("env") or []}
+            if "ATLAS_REALMS_DSN" not in env:
+                continue
+            clients += 1
+            dsn = dict(part.split("=", 1) for part in env["ATLAS_REALMS_DSN"].split())
+            assert dsn["sslmode"] == "verify-full", (name, c["name"])
+            folder, _, file = dsn["sslrootcert"].rpartition("/")
+            mount = next(m for m in c["volumeMounts"] if m["mountPath"] == folder)
+            assert mount["readOnly"] is True and "subPath" not in mount  # a subPath would never see a renewed CA
+            sources = next(v for v in spec["volumes"] if v["name"] == mount["name"])["projected"]["sources"]
+            # Only the certificate: the Secret holds the CA's key too.
+            assert sources == [{"secret": {"name": "realms-db-ca", "items": [{"key": "ca.crt", "path": file}]}}]
+    assert clients == 2 + 2 * len(k8s.read_regions())  # the API, the migrate job, each worker and its init container

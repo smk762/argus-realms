@@ -34,7 +34,10 @@ import sys
 import urllib.parse
 import urllib.request
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
+
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -78,6 +81,34 @@ def _strip_markup(html: str) -> str:
     return re.sub(r">\s+<", "><", re.sub(r"<!--.*?-->", "", html, flags=re.S)).strip()
 
 
+class _InlineScripts(HTMLParser):
+    """Finds the <script> elements the CSP would refuse: no `src` (a `data-src` is not one), or any code of their own."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+        self._in_script = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script":
+            self._in_script = True
+            self.found |= not dict(attrs).get("src")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self._in_script = False
+
+    def handle_data(self, data: str) -> None:
+        self.found |= self._in_script and bool(data.strip())
+
+
+def has_inline_script(html: str) -> bool:
+    parser = _InlineScripts()
+    parser.feed(html)
+    parser.close()
+    return parser.found
+
+
 def check_page(html: str) -> None:
     """The family strip is pasted unedited, <html> marks Realms current and picks the "runs in your browser" label
     suffix (dh-shared 1.2.4 data-dh-label), and there is no inline script or style."""
@@ -87,7 +118,7 @@ def check_page(html: str) -> None:
         sys.exit('arena/src/index.html: <html> needs data-dh-site="realms"')
     if not re.search(r'<html\b[^>]*\sdata-dh-label="browser"', html):
         sys.exit('arena/src/index.html: <html> needs data-dh-label="browser" (strip label: "runs in your browser")')
-    if re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>", html, re.I):
+    if has_inline_script(html):
         sys.exit("arena/src/index.html has an inline <script>: the CSP allows none")
     if re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/index.html has inline styles: put them in style.css (the CSP allows none)")
@@ -102,7 +133,7 @@ def check_not_found(html: str) -> None:
         sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
     if re.search(r'rel="canonical"', html):
         sys.exit("arena/src/404.html must not have a canonical link")
-    if re.search(r"<script\b(?![^>]*\bsrc=)[^>]*>|<style\b|\sstyle=", html, re.I):
+    if has_inline_script(html) or re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
 
 
@@ -338,7 +369,18 @@ def world_manifest(r: dict, tiles: Path | None) -> dict:
         m["styles"], m["placeholder"] = [], True
     else:
         have = {s["name"] for s in json.loads((tiles / "manifest.json").read_text())["styles"]}
-        m["styles"] = [s for s in m["styles"] if s["name"] in have and (tiles / s["name"]).is_dir()]
+        kept = []
+        for s in m["styles"]:
+            name = s.get("name")
+            if name not in have:
+                continue
+            try:
+                folder = safe_join(tiles, safe_name(name, label="style"))
+            except (PathRefused, TypeError):
+                continue
+            if folder.is_dir():
+                kept.append(s)
+        m["styles"] = kept
         m["placeholder"] = not m["styles"]
     base = f"tiles/{r['id']}"
     m["tile_url"] = base + "/{style}/{z}/{x}/{y}.webp"  # plain files: Pages serves no range requests
@@ -363,7 +405,8 @@ def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path, mask: Pat
     dest.mkdir(parents=True, exist_ok=True)
     n = size = 0
     for s in manifest["styles"]:
-        src = sorted((tiles / s["name"]).rglob("*.png"))
+        name = safe_name(s["name"], label="style name")
+        src = sorted(safe_join(tiles, name).rglob("*.png"))
         coast = mask if s["name"] in MASKED_SEA and mask is not None and mask.exists() else None
         coast_key = hashlib.sha256(coast.read_bytes()).hexdigest() if coast else "-"
         key = hashlib.sha256(
@@ -460,24 +503,25 @@ def build(out: Path, use_tiles: bool) -> None:
     index = []
     (out / "regions").mkdir()
     for r in regions:
+        rid = safe_name(r["id"], label="region id")  # it names files and folders below
         tiles = region_tiles(r, use_tiles)
         manifest = world_manifest(r, tiles)
         add_fog(out, manifest)
         if tiles is not None and not manifest["placeholder"]:
-            prefix = f"tiles/{r['id']}"
-            mask = ROOT / "data" / "masks" / f"{r['id']}.png"
+            prefix = f"tiles/{rid}"
+            mask = ROOT / "data" / "masks" / f"{rid}.png"
             n, size = copy_tiles(tiles, out / prefix, manifest, ROOT / r["outline"], mask)
             add_sea(tiles, out / prefix, manifest, prefix)
             names = ", ".join(s["name"] for s in manifest["styles"])
-            print(f"  {r['id']}: {n} source tiles -> {size / 2**20:.1f} MiB of WebP tiles ({names})")
+            print(f"  {rid}: {n} source tiles -> {size / 2**20:.1f} MiB of WebP tiles ({names})")
         else:
-            print(f"  {r['id']}: no tiles (placeholder basemap)")
+            print(f"  {rid}: no tiles (placeholder basemap)")
         # After the tiles: they add each style's sea.
-        (out / "regions" / f"{r['id']}.json").write_text(json.dumps(manifest, indent=1))
+        (out / "regions" / f"{rid}.json").write_text(json.dumps(manifest, indent=1))
         index.append(
             {
                 **_public(r),
-                "manifest": f"regions/{r['id']}.json",
+                "manifest": f"regions/{rid}.json",
                 "bounds": manifest["bounds"],
                 "styles": [s["name"] for s in manifest["styles"]],
                 "placeholder": manifest["placeholder"],
@@ -509,11 +553,15 @@ def add_chat(chat: Path) -> None:
     if node is None:
         sys.exit("the chat's network is built with node (arena/vendor/agentify-website/scripts/build_network.mjs)")
     build = AGENTIFY / "scripts" / "build_network.mjs"
-    r = subprocess.run(
-        [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        r = subprocess.run(
+            [node, str(build), str(chat / "realms.hocon"), "--manifest", str(chat / "agent-manifest.json")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit("the chat's network check timed out")
     if r.returncode != 0 or "WARNING" in r.stdout + r.stderr:
         sys.exit(f"the chat's network failed its check:\n{r.stdout}{r.stderr}")
 

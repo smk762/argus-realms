@@ -54,6 +54,7 @@ def _stub_db_driver() -> None:
 
 _stub_db_driver()
 
+from argus_cortex.fs import safe_join  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from atlas_realms.news import STRAIT  # noqa: E402
@@ -80,12 +81,11 @@ class Region:
 
 
 def _under(root: Path, rel: str) -> Path:
-    """`rel`, a path read from the index, under `root`; one that leaves it is refused. Written out here because
-    argus_cortex (fs.safe_join) isn't in the browser build."""
-    path = (root / rel).resolve()
-    if not path.is_relative_to(root.resolve()):
-        raise ValueError(f"regions: {rel!r} is outside {root}")
-    return path
+    """`rel`, a path read from the index, under `root`; one that leaves it is refused."""
+    try:
+        return safe_join(root, rel, label="regions")
+    except ValueError as exc:
+        raise ValueError(f"regions: {rel!r} is outside {root}") from exc
 
 
 def load_regions(index: Path, root: Path) -> list[Region]:

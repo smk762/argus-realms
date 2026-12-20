@@ -38,3 +38,9 @@ def test_a_bake_without_generator_info_is_not_a_phantom_build():
     ]
     assert bake_summary(jobs)["atlas"] == [{"version": "0.4.1", "commit": "b"}]
     assert bake_summary(jobs[:1])["atlas"] == []
+
+
+def test_chunks_without_a_recorded_build_are_counted():
+    known = {"bake": {"params": {}}, "generator": {"version": "0.4.1", "commit": "b"}}
+    assert bake_summary([{"bake": {"params": {}}}, known])["unrecorded"] == 1
+    assert bake_summary([known, {"generator": None}])["unrecorded"] == 0  # the second was never painted

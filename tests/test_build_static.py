@@ -93,6 +93,14 @@ def test_a_single_quoted_or_bare_stylesheet_rel_is_not_skipped() -> None:
     assert scan("<link rel='preconnect' href='https://cdn.example'>") == []
 
 
+@pytest.mark.parametrize("value", ["", " ", "sha256-", "md5-abc=", "abc"])
+def test_an_empty_or_malformed_integrity_is_no_protection(value: str) -> None:
+    script = f'<script src="https://cdn.example/x.js" integrity="{value}"></script>'
+    assert bs.off_origin_without_integrity(script) == [script.removesuffix("</script>")]
+    for good in ("sha256-abc=", "sha384-a+/b", "md5-abc= sha512-abc=="):
+        assert bs.off_origin_without_integrity(script.replace(f'"{value}"', f'"{good}"')) == []
+
+
 def test_a_remote_area_needs_no_export_and_its_tile_server_joins_connect_src(tmp_path: Path) -> None:
     record = {"atlas": {"commit": "a" * 40, "version": "0.3.1"}}
     aus = next(a for a in bs.AREA_INFO if a.get("remote"))
@@ -121,3 +129,21 @@ def test_remote_tiles_must_be_https_or_a_local_worker(url: str) -> None:
     with pytest.raises(SystemExit):
         bs.origin(url)
     assert bs.origin("http://127.0.0.1:8787/aus") == "http://127.0.0.1:8787"
+
+
+def test_a_style_that_mixes_in_chunks_of_an_unknown_build_is_refused(tmp_path: Path) -> None:
+    from atlas_realms.tiles import bake_summary
+
+    commit = "a" * 40
+    record = {"atlas": {"commit": commit, "version": "0.4.1"}}
+    known = {"bake": {"params": {}}, "generator": {"version": "0.4.1", "commit": commit}}
+    manifest = tmp_path / "x" / "manifest.json"
+    manifest.parent.mkdir()
+
+    def check(jobs: list[dict]) -> None:
+        manifest.write_text(json.dumps({"styles": [{"name": "antique", "bake": bake_summary(jobs)}]}))
+        bs.check_sync(tmp_path, record, [{"id": "x"}])
+
+    check([known])
+    with pytest.raises(SystemExit, match="recorded no commit"):
+        check([known, {"bake": {"params": {}}}])

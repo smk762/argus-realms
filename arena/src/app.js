@@ -219,7 +219,20 @@ function initMap() {
     else if (e.id.startsWith("hp:")) map.addImage(e.id, hpIcon(e.id), { pixelRatio: 2 });
   });
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
+  // Every map instance needs this: showRegion() drops the old map, and wirePhone() only ran on the first one.
+  map.on("click", foldPhoneOnMapClick);
   return new Promise((resolve) => map.on("load", resolve));
+}
+
+// A tap on the map means "back to the game": the sheet and menus get out of the way.
+function foldPhoneOnMapClick() {
+  const panel = $("panel");
+  if (!panel) return;
+  for (const name of ["sheet", "options", "more"]) {
+    panel.classList.toggle(`${name}-open`, false);
+    const toggle = $(`${name}-toggle`);
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
 }
 
 const FOG = "#0d0f13"; // the game's fog colour; the mist image (fog-<region>.webp) is built around it
@@ -1165,9 +1178,6 @@ function hpBar(u, text) {
 
 function duration(minutes) { return minutes >= 60 ? `${Math.ceil(minutes / 60)} h` : `${minutes} min`; }
 
-// What killing a bot pays: its bounty, from its purse (bounty_base + bounty_per_kill per kill, capped).
-function lootOf(p, u) { return Math.min(p.treasury, 5 + 5 * u.kills, 50); }
-
 // -- player card -------------------------------------------------------------------------------
 
 function showPlayer(userId) {
@@ -1202,7 +1212,7 @@ function updatePlayer(st) {
     `${p.hexes} hex · ${p.treasury.toFixed(1)} coins`,
     `defence +${Math.round(u.defence_bonus * 100)}% · attack +${Math.round(u.attack_bonus * 100)}%`,
     u.kills ? `${u.kills} kill${u.kills === 1 ? "" : "s"}${bonus ? ` · veteran +${Math.round(bonus * 100)}%` : ""}` : null,
-    p.bot ? `bounty ${lootOf(p, u).toFixed(0)} coins` : null,
+    p.bot ? `bounty ${u.bounty.toFixed(0)} coins` : null,
     u.mode !== "none" ? `mode: ${u.mode.replace("_", " ")}` : u.path.length ? "on the move" : null,
   ];
   facts.replaceChildren(...lines.filter(Boolean).map((t) => Object.assign(document.createElement("div"), { textContent: t })));
@@ -1285,7 +1295,7 @@ function renderPanel(st) {
     icon.alt = u.class;
     icon.title = `${u.class[0].toUpperCase()}${u.class.slice(1)}: ${describe(meta.classes[u.class])}`;
     li.children[1].textContent = p.id === st.you ? `${p.name} (you)` : p.name;
-    li.children[2].textContent = `${p.hexes} hex${u.kills ? ` · ★${u.kills}` : ""}${p.bot ? ` · loot ${lootOf(p, u).toFixed(0)}` : ""}`
+    li.children[2].textContent = `${p.hexes} hex${u.kills ? ` · ★${u.kills}` : ""}${p.bot ? ` · loot ${u.bounty.toFixed(0)}` : ""}`
       + (p.targeted_by.length ? ` · ◎${p.targeted_by.length}` : "");
     if (p.targeted_by.length) li.children[2].title = `Nemesis of ${p.targeted_by.map((h) => names.get(h)).join(", ")}`;
     li.children[3].textContent = p.personality || (u.shield ? "shielded" : "");
@@ -1301,8 +1311,14 @@ function renderPanel(st) {
   for (const [id, r] of Object.entries(st.results)) {
     if (seenResults.has(id)) continue;
     seenResults.add(id);
-    if (r !== "ok") toast(`Order refused: ${r}`);
+    reportResult(r);
   }
+}
+
+// The engine answers "ok", "ok: <what happened>" (a contract broken, a partial repair), or why it refused.
+function reportResult(r) {
+  if (r === "ok") return;
+  toast(r.startsWith("ok: ") ? `Done: ${r.slice(4)}` : `Order refused: ${r}`);
 }
 
 // -- map context menu ------------------------------------------------------------------------------
@@ -1451,7 +1467,7 @@ function openHire(bot) {
   $("hire-title").textContent = `Hire ${names.get(bot)}`;
   const hunting = st.contracts.find((c) => c.bot === bot && c.status === "active" && c.kind === "merc" && c.target === st.you);
   $("hire-note").textContent = hunting
-    ? `${names.get(bot)} is hunting you for ${names.get(hunting.hirer)}. Offer ${(2 * hunting.price).toFixed(1)} coins and it switches sides.`
+    ? `${names.get(bot)} is hunting you for ${names.get(hunting.hirer)}. Offer ${(2 * hunting.price).toFixed(1)} coins and it switches sides now.`
     : info.free_in ? `Busy for ${duration(info.free_in)}: a mercenary or guard job would queue. Protection starts now.`
     : "Free now.";
   $("hire-factor").textContent = st.price_factor;
@@ -1483,9 +1499,11 @@ function openHire(bot) {
     b.disabled = me.treasury < price;
     if (b.disabled) b.title = "Not enough coins";
     b.onclick = () => {
-      const payload = { bot, kind, ...when(), max_price: price }; // the engine refuses it if the price has moved
+      const buyOff = hunting && kind === "merc";
+      // Only a hire that starts now breaks the hunt, so a buy-off ignores the Start field.
+      const payload = { bot, kind, ...(buyOff ? {} : when()), max_price: price }; // the engine refuses it if the price has moved
       if (kind === "merc" && target.value) payload.target = Number(target.value);
-      if (hunting && kind === "merc") payload.offer = price;
+      if (buyOff) payload.offer = price;
       order("hire", payload);
       $("hire").close();
     };
@@ -1918,8 +1936,6 @@ function wirePhone() {
   }
   $("sheet-close").onclick = () => { set("sheet", false); $("sheet-toggle").focus(); };
   addEventListener("keydown", (e) => { if (e.key === "Escape" && panel.classList.contains("sheet-open")) set("sheet", false); });
-  // A tap on the map means "back to the game": the sheet and menus get out of the way.
-  map.on("click", () => { for (const name of ["sheet", "options", "more"]) set(name, false); });
 }
 
 // -- when away ----------------------------------------------------------------------------------

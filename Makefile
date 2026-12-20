@@ -89,7 +89,10 @@ sea-masks: static  ## Remake data/masks (where painted sea may show) from the Op
 	$(foreach a,$(AREAS),$(UV) run scripts/sea_mask.py --tiles dist/static/tiles --area $(a) --out data/masks &&) true
 	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
-preview: tiles  ## Solo arena in the browser at http://127.0.0.1:8110
+# Needs Cook Strait only: exported from its bake every time, except that a downloaded set (make tiles-fetch) is served as
+# it is, so an unfinished bake can't replace it. `make tiles AREAS=cook-strait` replaces it on purpose.
+preview:  ## Solo arena in the browser at http://127.0.0.1:8110
+	@t=var/tiles-areas/cook-strait; if [ ! -f $$t/manifest.json ] || { [ ! -f $$t/.fetched ] && [ -d "$(MAPS)/areas/cook-strait" ]; }; then $(MAKE) -f $(firstword $(MAKEFILE_LIST)) tiles AREAS=cook-strait; fi
 	$(UV) run --no-sync python -m atlas_realms.api --tiles var/tiles-areas/cook-strait --port 8110
 
 # The browser arena (arena/): the solo game in Pyodide, a static site, one map per region in arena/regions.json.
