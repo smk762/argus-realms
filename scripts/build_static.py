@@ -395,6 +395,8 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
         manifest = json.loads(manifest_path.read_text())
         bakes = public_bakes(manifest)
         public = list(bakes)
+        if not public:
+            sys.exit(f"{area['id']}: no public style exported")
         have_all: set[str] = set()  # every public style's tiles: what the sea mask must have been made for
         for name in public:
             shutil.copytree(src / name, out / "tiles" / area["id"] / name)
@@ -443,7 +445,9 @@ def build(tiles: Path, out: Path, areas: list[dict] | None = None) -> None:
     local = [a for a in listing if not a.get("remote")]
     if not local:
         sys.exit("no exported area: the og.jpg card is rendered from one")
-    first = local[0]
+    first = next((a for a in local if a.get("styles")), None)
+    if first is None:
+        sys.exit("no exported area with a public style: the og.jpg card is rendered from one")
     render_og(tiles / first["id"], first["styles"][0], first["frame"], out / "og.jpg", z=first["chunk_zoom"] + 1)
     count, size = check_limits(out)
     print(f"{out}: {count} files, {size / 1024 / 1024:.1f} MiB, areas {', '.join(a['id'] for a in listing)}")
