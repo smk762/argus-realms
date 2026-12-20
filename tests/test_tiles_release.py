@@ -72,6 +72,28 @@ def test_a_fetched_set_is_marked_until_an_export_replaces_it(tmp_path):
     assert not marks[0].exists() and marks[1].exists()
 
 
+def test_fetch_marks_a_set_that_is_already_there_only_when_it_is_the_published_one(tmp_path, monkeypatch):
+    """Tiles copied from another machine have no mark, so `make preview` would export a bake over them."""
+    _, record, lock = _packed(tmp_path)
+    monkeypatch.setattr(tr.urllib.request, "urlopen", lambda *a, **k: pytest.fail("nothing to download"))
+    tiles = tmp_path / "in"  # the export itself, patron-only style and all
+    marks = [tiles / area / ".fetched" for area in AREAS]
+
+    changed = tiles / AREAS[0] / "antique" / "8" / "1" / "2.png"
+    published = changed.read_bytes()
+    changed.write_bytes(b"another bake")
+    with pytest.raises(SystemExit, match="move it aside"):
+        tr.fetch(AREAS, tiles, lock, tmp_path / "cache")
+    changed.unlink()  # a copy that was cut short
+    with pytest.raises(SystemExit, match="move it aside"):
+        tr.fetch(AREAS, tiles, lock, tmp_path / "cache")
+    assert not any(m.exists() for m in marks)
+
+    changed.write_bytes(published)
+    tr.fetch(AREAS, tiles, lock, tmp_path / "cache")
+    assert [m.read_text().strip() for m in marks] == [record["tag"]] * len(AREAS)
+
+
 def test_a_changed_archive_is_refused(tmp_path):
     archive, _, lock = _packed(tmp_path)
     data = bytearray(archive.read_bytes())
