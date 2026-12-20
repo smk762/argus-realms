@@ -12,9 +12,9 @@ requires-python = ">=3.12"
 authors = [{ name = "dragonhound" }]
 dependencies = [
     # Base install is pure Python (no GDAL): the server uses it for chunk addressing only.
-    "argus-atlas>=0.5,<0.6",
+    "argus-atlas>=0.6,<0.7",
     # argus_cortex.hashing.sha256_hex (scripts/atlas_docs.py).
-    "argus-cortex>=0.14,<0.15",
+    "argus-cortex>=0.22,<0.23",
     "h3>=4.1",
     # Quicknet BLS (rules.beacon.verified). Hash-to-G1 and the Zcash point encoding landed in 8.
     "py_ecc>=8,<9",

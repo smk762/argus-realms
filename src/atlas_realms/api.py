@@ -15,11 +15,13 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 import structlog
+from argus_cortex.service import install_health
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from atlas_realms import __version__
@@ -210,12 +212,12 @@ def create_world_app(regions: list[str]) -> FastAPI:
 
     `/health` answers `starting` (503) until every region's database has been found migrated and seeded once, so
     Kubernetes routes no traffic to it before the migrate job has run. After that it is 200: `ok`, or `degraded` when
-    a region stops answering (`?checks=0` skips that look, for the liveness probe), so a database restart doesn't
-    restart the API. The body follows argus_cortex.service.ServiceHealth's fields.
+    a region stops answering (`?checks=0` skips that look), so a database restart doesn't restart the API. The route and
+    its body are argus_cortex.service's. It is no liveness probe: 503 while starting would restart the API before the
+    regions are prepared, so Kubernetes probes the port instead.
     """
     ready: set[str] = set()
     stop = threading.Event()
-    started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     def watch() -> None:
         while not stop.is_set() and ready != set(regions):
@@ -237,31 +239,14 @@ def create_world_app(regions: list[str]) -> FastAPI:
 
     app = FastAPI(title="Atlas Realms world", lifespan=lifespan)
 
-    def check(region: str) -> dict:
-        t0 = time.perf_counter()
-        try:
-            ok, detail = region_ready(region), None
-        except Exception as e:  # noqa: BLE001 - a failing dependency is a result, not an error in this route
-            ok, detail = False, type(e).__name__  # the type only: a message can carry a host or a DSN
-        return {"ok": ok, "detail": detail, "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
-
-    # nosemgrep: handrolled-health argus-atlas 0.5 pins argus-cortex<0.15, which has no argus_cortex.service; switch to install_health once argus-atlas 0.6 (cortex 0.16) is released
-    @app.get("/health")
-    def health(checks: str = "1") -> JSONResponse:
-        body = {
-            "service_version": "1.1",
-            "service": "atlas-realms",
-            "version": __version__,
-            "started_at": started_at,
-            "regions": list(regions),
-        }
-        liveness = checks.lower() in ("0", "false", "no", "off")
-        if ready != set(regions):  # not ready yet, but alive: only readiness waits for the regions
-            starting = {**body, "status": "starting", "checks": {}}
-            return JSONResponse(starting, status_code=200 if liveness else 503, headers={"Cache-Control": "no-store"})
-        results = {} if liveness else {r: check(r) for r in regions}
-        status = "degraded" if any(not c["ok"] for c in results.values()) else "ok"
-        return JSONResponse({**body, "status": status, "checks": results}, headers={"Cache-Control": "no-store"})
+    install_health(
+        app,
+        service="atlas-realms",
+        version=__version__,
+        checks={r: partial(region_ready, r) for r in regions},
+        readiness=lambda: None if ready == set(regions) else "starting",
+        extra=lambda: {"regions": list(regions)},
+    )
 
     def known(region: str) -> str:
         if region not in regions:
