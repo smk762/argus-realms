@@ -117,6 +117,29 @@ jobs:
     # existing ones are in .suite-rules-baseline.json, which may only shrink.
     uses: smk762/argus-ci/.github/workflows/suite-rules.yml@7e75c0a334a5f1d3daafe35771ddaf3b6887d960 # v1.3.0
 
+  # Every action runs the code its pin names (git-bolt, argus-ci ADR-0013): an argus-ci SHA must be a release signed by
+  # the key in .bolt/argus-ci-release-signers (our own copy), a third-party one must have the BLAKE3 digest recorded in
+  # .bolt/pins.lock. Not a reusable workflow: argus-ci can't vouch for its own pin. A new or bumped third-party action
+  # fails with MISSING PIN until `git bolt lock` is run and committed, after reading the upstream diff. Exit code 2 (a
+  # locked SHA whose contents differ) means stop and investigate: never re-lock it.
+  pins:
+    runs-on: ubuntu-latest
+    env:
+      GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install git-bolt
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
+          echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/git-bolt"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
+      - run: git bolt verify pins
+
   # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the
   # images built here and pinned by image id, CloudNativePG pinned by version and manifest sha256. The smoke test
   # (scripts/k8s.py smoke): API healthy, both regions ticking, a scripted order applied, a worker killed mid-game

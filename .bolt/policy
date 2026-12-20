@@ -1,0 +1,9 @@
+# git-bolt-policy-v2
+unlisted = error
+signed-tag smk762/argus-ci tree
+pin actions/cache tree
+pin actions/checkout tree
+pin actions/setup-node tree
+pin actions/setup-python tree
+pin astral-sh/setup-uv tree
+pin helm/kind-action tree
