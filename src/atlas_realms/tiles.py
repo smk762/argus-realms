@@ -32,6 +32,7 @@ from PIL import Image
 from pmtiles.reader import MmapSource, Reader, all_tiles
 
 TILE_PX = 256
+FETCHED = ".fetched"  # scripts/tiles_release.py leaves it in an area it downloaded; an export takes it away
 
 Tile = tuple[int, int, int]
 
@@ -201,6 +202,7 @@ def chunks_bounds(chunks) -> list[float]:
 
 def export(maps: Path, out: Path, patron_only: set[str] = frozenset(), overview_min: int = 5) -> dict:
     """Export every style under `maps` and write the manifest. A chunk is ready when every style has it."""
+    (out / FETCHED).unlink(missing_ok=True)  # from the first tile on, these are this machine's own
     styles, per_style, info = [], {}, []
     for style_dir in sorted(p for p in maps.iterdir() if p.is_dir()):
         chunks, meta = export_style(style_dir, out)

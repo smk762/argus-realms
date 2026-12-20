@@ -68,10 +68,14 @@ def test_preview_needs_only_cook_strait(tmp_path: Path) -> None:
     assert r.stdout.index("atlas_realms.tiles") < r.stdout.index("atlas_realms.api")
     assert "iceland" not in r.stdout + r.stderr
 
-    # Tiles already there stay as they are: the bake may have only just started.
+    # A local export is made again each time, so a bake that has gone on since is picked up.
     tiles = tmp_path / "var" / "tiles-areas" / "cook-strait"
     tiles.mkdir(parents=True)
     (tiles / "manifest.json").write_text("{}")
+    assert "atlas_realms.tiles" in preview().stdout
+
+    # A downloaded set stays as it is: the bake may have only just started.
+    (tiles / ".fetched").write_text("tiles-abc")
     r = preview()
     assert r.returncode == 0, r.stderr
     assert "atlas_realms.api" in r.stdout and "atlas_realms.tiles" not in r.stdout

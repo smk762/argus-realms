@@ -121,6 +121,8 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
         finally:
             part.unlink(missing_ok=True)
     unpack(archive, record, tiles)
+    for area in record["areas"]:
+        (tiles / area / ".fetched").write_text(record["tag"] + "\n")  # `make preview` leaves a downloaded set alone
 
 
 def check_arena(dist: Path) -> None:
