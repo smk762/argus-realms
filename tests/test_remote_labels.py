@@ -51,6 +51,27 @@ def test_labels_merge_skips_a_non_dict_collection_or_feature():
     assert [f["properties"]["name"] for f in merged["features"]] == ["Bay"]
 
 
+def test_labels_merge_skips_a_non_dict_geometry():
+    try:
+        merged = merge_labels(
+            [
+                {
+                    "features": [
+                        {"properties": {"name": "Bad"}, "geometry": "Point"},
+                        {"properties": {"name": "Also"}, "geometry": [1.0, 2.0]},
+                        {
+                            "properties": {"name": "Bay"},
+                            "geometry": {"type": "Point", "coordinates": [5.0, 6.0]},
+                        },
+                    ]
+                }
+            ]
+        )
+    except (AttributeError, TypeError) as exc:
+        pytest.fail(f"labels merge breaks on a non-dict geometry: {exc}")
+    assert [f["properties"]["name"] for f in merged["features"]] == ["Bay"]
+
+
 def test_labels_merge_keeps_an_unhashable_name():
     try:
         merged = merge_labels(
