@@ -25,10 +25,25 @@ const current = await key("?v=abc&x=1", 1000);
 const readsInAMinute = reads;
 manifest.styles[0].layers[0].version = "def"; // republished
 const later = await key("?v=def", 1000 + 60_000);
+console.log(JSON.stringify({ madeUp: [...madeUp], current, later, readsInAMinute, tile }));
+"""
+
+# A rejecting manifest read must not be stored as "no versions". The next call, even in the same minute, reads again.
+FAILURE = """
+import { readFileSync } from "node:fs";
+const src = readFileSync(process.argv[1], "utf8");
+const { cacheUrl, publishedVersion } = await import("data:text/javascript," + encodeURIComponent(src));
+const tile = "https://tiles.example/nz/coast-tolkien/11/1/2.png";
+const manifest = { styles: [{ name: "tolkien", layers: [{ layer: "coast", version: "abc" }] }] };
 let failed = 0;
 const down = { get: async () => { failed++; throw new Error("R2 is down"); } };
-for (let i = 0; i < 5; i++) await publishedVersion(down, "nz", "coast-tolkien", 1000);
-console.log(JSON.stringify({ madeUp: [...madeUp], current, later, readsInAMinute, failed, tile }));
+const missed = [];
+for (let i = 0; i < 5; i++) missed.push(await publishedVersion(down, "nz", "coast-tolkien", 1000));
+let recoveredReads = 0;
+const back = { get: async () => (recoveredReads++, { json: async () => manifest }) };
+const recovered = await publishedVersion(back, "nz", "coast-tolkien", 1000);
+const recoveredKey = cacheUrl(tile + "?v=abc", recovered);
+console.log(JSON.stringify({ failed, missed, recovered, recoveredReads, recoveredKey, tile }));
 """
 
 
@@ -40,4 +55,16 @@ def test_only_the_published_version_gets_its_own_cache_entry():
     assert got["madeUp"] == [got["tile"]]
     assert got["current"] == got["tile"] + "?v=abc"
     assert got["later"] == got["tile"] + "?v=def"
-    assert got["readsInAMinute"] == 1 and got["failed"] == 1
+    assert got["readsInAMinute"] == 1
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_failed_manifest_read_is_not_cached_as_no_versions():
+    """A rejecting manifest read must not stick for the minute: the next request reads it again and keeps `v`."""
+    cmd = [NODE, "--input-type=module", "-e", FAILURE, str(EDGE)]
+    got = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60).stdout)
+    assert got["failed"] == 5
+    assert got["missed"] == [None, None, None, None, None]
+    assert got["recovered"] == "abc"
+    assert got["recoveredReads"] == 1
+    assert got["recoveredKey"] == got["tile"] + "?v=abc"
