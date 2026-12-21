@@ -72,7 +72,10 @@ format version and a hash of the `atlas_realms` sources. The client stores it in
 of play and when the tab is hidden (about 16 KB after 600 ticks); every access is in try/catch, and if storage is off or full the player is told once
 that the game ends with the tab. A save from another rules build is refused (409) and the player starts a new game,
 because unpickling old dataclasses into changed code is unsafe; a JSON save format can replace this once the rules
-settle. Pickle only ever reads the player's own save from their own origin.
+settle. The blob is untrusted: any script on the origin can write `localStorage["arena-save"]`. `restore()` loads it
+through `_SaveUnpickler`, which may name only `atlas_realms` classes, never a function or another module. The format
+tag and rules-build hash are checked after that load; they refuse a save from another build, they are not a trust
+boundary.
 
 The "When away" setting survives a closed tab: as the page hides, the client records what it would have done; on the
 next load `restore(..., away="pause")` keeps the closed time out of the game, and `away="shield"` raises the shield
