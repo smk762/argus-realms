@@ -207,6 +207,21 @@ def _match_compound(compound: str, el: El) -> bool:
     return saw
 
 
+def _skip_parens(selector: str, i: int) -> int:
+    """Index after the matching ')' for a '(' at i, or the end of the string."""
+    depth = 0
+    n = len(selector)
+    while i < n:
+        if selector[i] == "(":
+            depth += 1
+        elif selector[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
 def _specificity(selector: str) -> tuple[int, int, int]:
     ids = len(re.findall(r"#[A-Za-z0-9_-]+", selector))
     classes = len(re.findall(r"\.[A-Za-z0-9_-]+", selector))
@@ -222,12 +237,21 @@ def _specificity(selector: str) -> tuple[int, int, int]:
             if selector[i] == "[":
                 i = selector.find("]", i) + 1
             elif selector[i] == ":":
-                if selector.startswith(":not(", i):
-                    i += 5
+                if selector.startswith("::", i):
+                    i += 2
+                    types += 1
+                    while i < n and (selector[i].isalnum() or selector[i] in "-_"):
+                        i += 1
+                    if i < n and selector[i] == "(":
+                        i = _skip_parens(selector, i)
+                elif selector.startswith((":not(", ":is(", ":has("), i):
+                    i = selector.find("(", i) + 1
                 else:
                     i += 1
                     while i < n and (selector[i].isalnum() or selector[i] in "-_"):
                         i += 1
+                    if i < n and selector[i] == "(":
+                        i = _skip_parens(selector, i)
             else:
                 i += 1
                 while i < n and (selector[i].isalnum() or selector[i] in "-_"):
@@ -294,6 +318,17 @@ def _served_style(tmp_path: Path) -> str:
     got = client.get("/style.css")
     assert got.status_code == 200
     return got.text
+
+
+def test_a_pseudo_element_counts_as_a_type_selector() -> None:
+    assert _specificity("div::before") == (0, 0, 2)
+    assert _specificity("::after") == (0, 0, 1)
+
+
+def test_a_functional_pseudo_class_argument_is_not_a_type_selector() -> None:
+    assert _specificity(":nth-child(2n+1)") == (0, 1, 0)
+    assert _specificity("div:nth-of-type(odd)") == (0, 1, 1)
+    assert _specificity(":not(span)") == (0, 0, 1)
 
 
 def test_hidden_child_of_ctx_stays_hidden(tmp_path: Path) -> None:
