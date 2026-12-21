@@ -166,10 +166,18 @@ def test_world_health_is_starting_until_every_region_is_ready_then_only_degraded
         assert r.json()["regions"] == ["cook-strait", "iceland"]
         up.add("iceland")
         deadline = time.monotonic() + 5
-        while client.get("/health?checks=0").status_code != 200 and time.monotonic() < deadline:
+        while client.get("/health?checks=0").status_code != 200:
+            assert time.monotonic() < deadline, "regions were not ready before the deadline"
             time.sleep(0.02)
         up.discard("iceland")
+        # install_health caches a region's check (10s); the readiness poller does not clear it.
+        # Wait until this request sees iceland down, instead of racing that refresh.
+        deadline = time.monotonic() + 12
         r = client.get("/health")
+        while r.json()["checks"]["iceland"]["ok"]:
+            assert time.monotonic() < deadline, "iceland stayed ok after discard"
+            time.sleep(0.02)
+            r = client.get("/health")
         assert r.status_code == 200 and r.json()["status"] == "degraded"
         checks = r.json()["checks"]
         assert checks["cook-strait"]["ok"] and not checks["iceland"]["ok"]

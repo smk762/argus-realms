@@ -159,6 +159,16 @@ def test_a_save_cannot_run_code(arena, tmp_path):
     assert e.value.status == 422 and not marker.exists()
 
 
+def test_design_treats_a_localstorage_save_as_untrusted():
+    """The save blob is writable by any script on the origin, so DESIGN must not claim origin-only trust."""
+    text = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "Pickle only ever reads the player's own save from their own origin" not in text
+    assert "_SaveUnpickler" in text
+    bridge = (ROOT / "arena" / "py" / "arena_bridge.py").read_text()
+    assert "pickle.loads" not in bridge
+    assert "_SaveUnpickler" in bridge
+
+
 def test_a_shield_restore_that_is_refused_still_loads_the_game(arena):
     from atlas_realms.solo import MAX_PENDING
 
@@ -215,19 +225,41 @@ def test_a_region_path_outside_the_root_is_refused(tmp_path, key):
     assert load_regions(index, root)[0].outline == (root / "x.json").resolve()
     for outside in ("../x.json", str(tmp_path / "x.json")):
         index.write_text(json.dumps({"regions": [{**region, key: outside}]}))
-        with pytest.raises(ValueError, match="outside"):
+        with pytest.raises(ValueError) as caught:
             load_regions(index, root)
+        assert str(caught.value) == f"regions: {outside!r} is outside {root}"
 
 
 @pytest.mark.parametrize("key", ["manifest", "outline"])
 @pytest.mark.parametrize("rel", [".", "", "x.json\\..\\..\\x.json"])
 def test_a_region_path_that_safe_join_refuses_is_refused(tmp_path, key, rel):
-    """`.` and `` resolve to the root, which `_under` used to accept; a backslash is a Windows separator."""
+    """`.` and `` resolve to the root, which `_under` used to accept.
+
+    `x.json\\..\\..\\x.json` is a traversal once `\\` is a `/`. On POSIX the un-normalised string is one filename
+    inside the root; a file of that name must still be refused, with the path as it was written.
+    """
     root = tmp_path / "data"
     root.mkdir()
     (root / "x.json").write_text("{}")
+    literal = root / rel
+    if rel == "x.json\\..\\..\\x.json" and literal.parent == root:
+        literal.write_text("{}")
     region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
     index = root / "regions.json"
     index.write_text(json.dumps({"regions": [{**region, key: rel}]}))
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError) as caught:
         load_regions(index, root)
+    assert str(caught.value) == f"regions: {rel!r} is outside {root}"
+
+
+def test_a_backslash_in_a_region_path_is_a_slash_before_the_containment_check(tmp_path):
+    """`sub\\x.json` is not a filename and not a refusal: `load_regions` normalises `\\` to `/` first."""
+    root = tmp_path / "data"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "x.json").write_text('{"ok": true}')
+    region = {"id": "x", "title": "X", "manifest": "sub\\x.json", "outline": "sub\\x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [region]}))
+    loaded = load_regions(index, root)
+    assert loaded[0].outline == (root / "sub" / "x.json").resolve()
+    assert loaded[0].manifest == {"ok": True}

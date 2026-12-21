@@ -107,6 +107,8 @@ def merge_labels(collections: list[dict]) -> dict:
             if not isinstance(f, dict):
                 continue
             geom = f.get("geometry") or {}
+            if not isinstance(geom, dict):
+                continue
             coords = geom.get("coordinates") if geom.get("type") == "Point" else None
             if not isinstance(coords, list) or len(coords) < 2 or isinstance(coords[0], list | tuple):
                 continue

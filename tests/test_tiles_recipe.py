@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -110,7 +111,7 @@ def _bake_dry_run(tmp_path: Path) -> str:
     """What `make -n` prints when the bake is the last token. GNU make echoes the recipe line unchanged."""
     make = _find_make()
     if make is None:
-        return "python -m atlas_realms.tiles\n"
+        pytest.skip("make is not installed")
     makefile = tmp_path / "Makefile"
     makefile.write_text(".PHONY: export-tiles\nexport-tiles:\n\tpython -m atlas_realms.tiles\n")
     r = subprocess.run(
@@ -121,6 +122,12 @@ def _bake_dry_run(tmp_path: Path) -> str:
     )
     assert r.returncode == 0, r.stderr
     return r.stdout
+
+
+def test_a_missing_make_skips_the_dry_run_instead_of_inventing_output(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "_find_make", lambda: None)
+    with pytest.raises(pytest.skip.Exception, match="make is not installed"):
+        _bake_dry_run(tmp_path)
 
 
 def test_a_bake_command_that_ends_the_line_is_still_forbidden(tmp_path: Path) -> None:

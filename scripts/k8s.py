@@ -292,7 +292,10 @@ def image_tag(image: str, prefix: str = "") -> str:
 
 def image_name(ref: str) -> str:
     """The reference without its tag or digest: `ghcr.io/smk762/argus-realms:0.3.0` -> `ghcr.io/smk762/argus-realms`."""
-    return ref.split("@", 1)[0] if "@" in ref else ref.rpartition(":")[0]
+    name = ref.split("@", 1)[0]
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    return name[:colon] if colon > slash else name
 
 
 def image_ref(ref: str) -> tuple[str, str]:
