@@ -103,11 +103,12 @@ def serve(
 ) -> None:
     """Tick once, or forever when `loop` is set.
 
-    One failed attempt does not end a looping worker: the error is logged, a dead connection is replaced, and the
-    next boundary tries again. A failure to connect or migrate at startup is the same kind of attempt, so a database
-    that is not up yet does not kill the worker. The heartbeat is touched after every attempt, including a failed
-    one, so a liveness probe still sees a worker that is retrying. A failure to touch it is logged and does not end
-    the worker or replace the tick error. A single tick (no `loop`) still raises, for cron.
+    One failed attempt does not end a looping worker: the error is logged, a dead connection is replaced, a live
+    one is rolled back (a failed statement leaves its transaction aborted), and the next boundary tries again. A
+    failure to connect or migrate at startup is the same kind of attempt, so a database that is not up yet does not
+    kill the worker. The heartbeat is touched after every attempt, including a failed one, so a liveness probe still
+    sees a worker that is retrying. A failure to touch it is logged and does not end the worker or replace the tick
+    error. A single tick (no `loop`) still raises, for cron.
     """
     conn = None
     migrated = not migrate_first
@@ -134,6 +135,14 @@ def serve(
                     except Exception:
                         log.exception("tick_reconnect_failed")
                         conn = None
+                elif conn is not None:
+                    # A constraint or statement error aborts the open transaction but leaves the session up.
+                    # Roll back before the next attempt, or PostgreSQL rejects every later statement with
+                    # "current transaction is aborted" while the heartbeat still looks healthy.
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        log.warning("tick_rollback_failed")
             finally:
                 if heartbeat is not None:
                     try:
