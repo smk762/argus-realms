@@ -85,6 +85,42 @@ def test_a_style_name_cannot_leave_the_tiles_folder(tmp_path):
         build.copy_tiles(tiles, tmp_path / "dist", manifest, ROOT / "data" / "nz_mainland.geojson")
 
 
+def test_add_sea_refuses_a_style_name_that_leaves_the_dest(tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    monkeypatch.setattr(sea_fog, "sea_sample", lambda *_a, **_k: ("#112233", b"texture"))
+    manifest = {"styles": [{"name": "../../../escaped"}]}
+    with pytest.raises(ValueError, match="style name"):
+        build.add_sea(tmp_path / "tiles", dest, manifest, "tiles/r")
+    assert not (tmp_path / "escaped.png").exists()
+    assert not (tmp_path.parent / "escaped.png").exists()
+
+
+def test_copy_tiles_uses_the_validated_style_name_for_every_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "HERE", tmp_path / "arena")
+    tiles, dest = tmp_path / "tiles", tmp_path / "dist"
+    _png(tiles / "safealias" / "10" / "1009" / "641.png")
+    (dest / "antique").mkdir(parents=True)
+    (dest / "antique" / "keep.txt").write_text("do not delete")
+    real = build.safe_name
+
+    def alias(value, **kw):
+        real(value, **kw)
+        return "safealias" if value == "antique" else value
+
+    monkeypatch.setattr(build, "safe_name", alias)
+    manifest = {
+        "chunk_zoom": 10,
+        "maxzoom": 10,
+        "ready_chunks": [],
+        "styles": [{"name": "antique"}],
+        "labels_url": None,
+    }
+    build.copy_tiles(tiles, dest, manifest, ROOT / "data" / "nz_mainland.geojson")
+    assert (dest / "safealias").is_dir()
+    assert (dest / "antique" / "keep.txt").read_text() == "do not delete"
+
+
 def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
     def python_zip(dest, regions):
         dest.mkdir()
