@@ -104,18 +104,21 @@ def serve(
     """Tick once, or forever when `loop` is set.
 
     One failed attempt does not end a looping worker: the error is logged, a dead connection is replaced, and the
-    next boundary tries again. The heartbeat is touched after every attempt, including a failed one, so a liveness
-    probe still sees a worker that is retrying. A failure to touch it is logged and does not end the worker or
-    replace the tick error. A single tick (no `loop`) still raises, for cron.
+    next boundary tries again. A failure to connect or migrate at startup is the same kind of attempt, so a database
+    that is not up yet does not kill the worker. The heartbeat is touched after every attempt, including a failed
+    one, so a liveness probe still sees a worker that is retrying. A failure to touch it is logged and does not end
+    the worker or replace the tick error. A single tick (no `loop`) still raises, for cron.
     """
-    conn = connect_db()
+    conn = None
+    migrated = not migrate_first
     try:
-        if migrate_first:
-            migrate(conn)
         while True:
             try:
                 if conn is None:
                     conn = connect_db()
+                if not migrated:
+                    migrate(conn)
+                    migrated = True
                 run(conn)
             except Exception as exc:
                 log.exception("tick_failed")

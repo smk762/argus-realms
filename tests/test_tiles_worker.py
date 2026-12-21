@@ -68,3 +68,25 @@ def test_failed_manifest_read_is_not_cached_as_no_versions():
     assert got["recovered"] == "abc"
     assert got["recoveredReads"] == 1
     assert got["recoveredKey"] == got["tile"] + "?v=abc"
+
+
+NUMERIC = """
+import { readFileSync } from "node:fs";
+const src = readFileSync(process.argv[1], "utf8");
+const { cacheUrl } = await import("data:text/javascript," + encodeURIComponent(src));
+const tile = "https://tiles.example/nz/coast-tolkien/11/1/2.png";
+console.log(JSON.stringify({
+  numeric: cacheUrl(tile + "?v=3", 3),
+  text: cacheUrl(tile + "?v=3", "3"),
+  tile,
+}));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_numeric_manifest_version_still_matches_the_query_string():
+    """searchParams `v` is always a string; a JSON number version must still key the cache."""
+    cmd = [NODE, "--input-type=module", "-e", NUMERIC, str(EDGE)]
+    got = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60).stdout)
+    assert got["numeric"] == got["tile"] + "?v=3"
+    assert got["text"] == got["tile"] + "?v=3"

@@ -159,6 +159,16 @@ def test_a_save_cannot_run_code(arena, tmp_path):
     assert e.value.status == 422 and not marker.exists()
 
 
+def test_design_treats_a_localstorage_save_as_untrusted():
+    """The save blob is writable by any script on the origin, so DESIGN must not claim origin-only trust."""
+    text = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "Pickle only ever reads the player's own save from their own origin" not in text
+    assert "_SaveUnpickler" in text
+    bridge = (ROOT / "arena" / "py" / "arena_bridge.py").read_text()
+    assert "pickle.loads" not in bridge
+    assert "_SaveUnpickler" in bridge
+
+
 def test_a_shield_restore_that_is_refused_still_loads_the_game(arena):
     from atlas_realms.solo import MAX_PENDING
 

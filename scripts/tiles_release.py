@@ -102,8 +102,8 @@ def _matches(archive: Path, record: dict) -> bool:
     return archive.stat().st_size == record["bytes"] and _sha256(archive) == record["sha256"]
 
 
-class _Hasher:
-    """A non-seekable sink that keeps only the sha256 of what is written to it.
+class _Hasher(io.RawIOBase):
+    """A non-seekable, write-only sink that keeps only the sha256 of what is written to it.
 
     tarfile and similar writers must not seek back: a rewrite would otherwise be hashed twice and the
     digest would not match the archive bytes.
@@ -112,11 +112,15 @@ class _Hasher:
     def __init__(self) -> None:
         self.sha, self.size = hashlib.sha256(), 0
 
-    def write(self, data) -> int:
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
         view = memoryview(data)
         self.sha.update(view)
-        self.size += view.nbytes
-        return view.nbytes
+        n = view.nbytes
+        self.size += n
+        return n
 
     def writelines(self, lines) -> None:
         for line in lines:
@@ -128,7 +132,7 @@ class _Hasher:
     def seekable(self) -> bool:
         return False
 
-    def seek(self, *_args, **_kwargs):
+    def seek(self, *_args: object, **_kwargs: object) -> int:
         raise io.UnsupportedOperation("seek")
 
     def flush(self) -> None:
@@ -146,10 +150,12 @@ def _is_locked_set(record: dict, tiles: Path) -> bool:
 
 
 def _mark(record: dict, tiles: Path) -> None:
-    for area in record["areas"]:
-        (_area_dir(tiles, area) / ".fetched").write_text(
-            record["tag"] + "\n"
-        )  # `make preview` leaves a marked set alone
+    paths = [_area_dir(tiles, area) / ".fetched" for area in record["areas"]]
+    missing = [p.parent for p in paths if not p.parent.is_dir()]
+    if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
+        raise FileNotFoundError(missing[0])
+    for path in paths:
+        path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
 
 
 def unpack(archive: Path, record: dict, tiles: Path) -> None:

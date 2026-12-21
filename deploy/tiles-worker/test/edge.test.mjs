@@ -31,3 +31,9 @@ test("a failed manifest read is not cached as no versions", async () => {
   assert.equal(await publishedVersion(healed, "badjson", "coast-tolkien", 1_000), "abc");
   assert.equal(after, 1);
 });
+
+test("a numeric manifest version still matches the query string", () => {
+  const tile = "https://tiles.example/nz/coast-tolkien/11/1/2.png";
+  assert.equal(cacheUrl(`${tile}?v=3`, 3), `${tile}?v=3`);
+  assert.equal(cacheUrl(`${tile}?v=3`, "3"), `${tile}?v=3`);
+});

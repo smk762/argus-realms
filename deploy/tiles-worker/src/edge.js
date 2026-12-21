@@ -41,6 +41,6 @@ export function cacheUrl(url, version = null) {
   const v = u.searchParams.get("v");
   u.search = "";
   u.hash = "";
-  if (v !== null && v === version) u.searchParams.set("v", v);
+  if (v !== null && version !== null && v === String(version)) u.searchParams.set("v", v);
   return u.toString();
 }

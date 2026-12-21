@@ -49,6 +49,31 @@ def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
             build.check_not_found(bad)
 
 
+def test_not_found_checks_accept_valid_attribute_syntax_variants():
+    """rel=canonical and the robots meta are valid with single quotes, no quotes, any case, or reordered attributes.
+    A literal rel="canonical" / name="robots" match misses those, so a canonical 404 would ship, or a valid noindex
+    would fail the build."""
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    for robots in (
+        "<meta name='robots' content='noindex'>",
+        "<meta name=robots content=noindex>",
+        '<meta content="noindex" name="robots">',
+        '<META NAME="Robots" CONTENT="NoIndex">',
+        '<meta name="robots" content="nofollow, noindex">',
+        '<meta name = "robots" content = "noindex">',
+    ):
+        build.check_not_found(page.replace('<meta name="robots" content="noindex">', robots))
+    for link in (
+        "<link rel='canonical' href='https://realms.dragonhound.dev/'>",
+        "<link rel=canonical href=https://realms.dragonhound.dev/>",
+        '<link REL="Canonical" href="https://realms.dragonhound.dev/">',
+        '<link rel="icon canonical" href="/favicon.ico">',
+        '<link rel = "canonical" href="https://realms.dragonhound.dev/">',
+    ):
+        with pytest.raises(SystemExit, match="canonical"):
+            build.check_not_found(page.replace("</head>", f"{link}</head>"))
+
+
 @pytest.mark.parametrize(
     "script",
     [
@@ -83,6 +108,42 @@ def test_a_style_name_cannot_leave_the_tiles_folder(tmp_path):
     manifest = {"ready_chunks": [[10, 1009, 641]], "chunk_zoom": 10, "styles": styles, "labels_url": None}
     with pytest.raises(ValueError, match="style name"):
         build.copy_tiles(tiles, tmp_path / "dist", manifest, ROOT / "data" / "nz_mainland.geojson")
+
+
+def test_add_sea_refuses_a_style_name_that_leaves_the_dest(tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    monkeypatch.setattr(sea_fog, "sea_sample", lambda *_a, **_k: ("#112233", b"texture"))
+    manifest = {"styles": [{"name": "../../../escaped"}]}
+    with pytest.raises(ValueError, match="style name"):
+        build.add_sea(tmp_path / "tiles", dest, manifest, "tiles/r")
+    assert not (tmp_path / "escaped.png").exists()
+    assert not (tmp_path.parent / "escaped.png").exists()
+
+
+def test_copy_tiles_uses_the_validated_style_name_for_every_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "HERE", tmp_path / "arena")
+    tiles, dest = tmp_path / "tiles", tmp_path / "dist"
+    _png(tiles / "safealias" / "10" / "1009" / "641.png")
+    (dest / "antique").mkdir(parents=True)
+    (dest / "antique" / "keep.txt").write_text("do not delete")
+    real = build.safe_name
+
+    def alias(value, **kw):
+        real(value, **kw)
+        return "safealias" if value == "antique" else value
+
+    monkeypatch.setattr(build, "safe_name", alias)
+    manifest = {
+        "chunk_zoom": 10,
+        "maxzoom": 10,
+        "ready_chunks": [],
+        "styles": [{"name": "antique"}],
+        "labels_url": None,
+    }
+    build.copy_tiles(tiles, dest, manifest, ROOT / "data" / "nz_mainland.geojson")
+    assert (dest / "safealias").is_dir()
+    assert (dest / "antique" / "keep.txt").read_text() == "do not delete"
 
 
 def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):

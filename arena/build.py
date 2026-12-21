@@ -126,12 +126,49 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
 
 
+class _NotFoundMarks(HTMLParser):
+    """Quote style, attribute order and case are all valid HTML. A literal `rel="canonical"` (or
+    `name="robots" content="noindex"`) misses them, so a 404 can claim the home page as canonical or a valid
+    noindex is rejected."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.canonical = False
+        self.noindex = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            # rel is a token list (`rel="icon canonical"` is still a canonical link).
+            if name == "rel" and "canonical" in (value or "").lower().split():
+                self.canonical = True
+        if tag != "meta":
+            return
+        names = [value.lower() for name, value in attrs if name == "name" and value]
+        if "robots" not in names:
+            return
+        for name, value in attrs:
+            if name == "content" and value and _robots_noindex(value):
+                self.noindex = True
+
+
+def _robots_noindex(content: str) -> bool:
+    """True when a robots content value includes the noindex directive (comma-separated, any case)."""
+    for part in content.lower().split(","):
+        part = part.strip()
+        if part == "noindex" or part.startswith("noindex "):
+            return True
+    return False
+
+
 def check_not_found(html: str) -> None:
     """arena/src/404.html: Pages serves it with a 404 for unknown paths; without it, every path is the home page with
     a 200 (soft 404s). It must not be indexed or claim the home page as canonical, and it obeys the same CSP."""
-    if not re.search(r'<meta\s+name="robots"\s+content="noindex"', html):
+    marks = _NotFoundMarks()
+    marks.feed(html)
+    marks.close()
+    if not marks.noindex:
         sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
-    if re.search(r'rel="canonical"', html):
+    if marks.canonical:
         sys.exit("arena/src/404.html must not have a canonical link")
     if has_inline_script(html) or re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
@@ -407,31 +444,30 @@ def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path, mask: Pat
     for s in manifest["styles"]:
         name = safe_name(s["name"], label="style name")
         src = sorted(safe_join(tiles, name).rglob("*.png"))
-        coast = mask if s["name"] in MASKED_SEA and mask is not None and mask.exists() else None
+        coast = mask if name in MASKED_SEA and mask is not None and mask.exists() else None
         coast_key = hashlib.sha256(coast.read_bytes()).hexdigest() if coast else "-"
         key = hashlib.sha256(
             f"xyz:webp{TILE_QUALITY}:fill{FILL_VERSION}:{sorted(sea)}:coast{coast_key}".encode()
             + b"".join(f"{p}:{p.stat().st_size}:{p.stat().st_mtime_ns}".encode() for p in src)
         ).hexdigest()[:16]
-        cached = HERE / ".cache" / "tiles" / f"{s['name']}-{key}"
+        cached = HERE / ".cache" / "tiles" / f"{name}-{key}"
         if not (cached / "done").exists():
             root = tiles
-            got = sea_sample(tiles, s["name"], manifest)
+            got = sea_sample(tiles, name, manifest)
             if got and sea:
                 root = HERE / ".cache" / "filled"
-                r = fill(tiles, s["name"], manifest, sea, got[0], root, coast)
+                r = fill(tiles, name, manifest, sea, got[0], root, coast)
                 faded = ", painted sea faded offshore" if coast else ""
-                print(
-                    f"  painted {r['sea_chunks']} open-sea chunks into {s['name']} ({r['tiles_written']} tiles{faded})"
-                )
-            print(f"  encoding {s['name']} ({len(src)} source tiles, WebP q{TILE_QUALITY})")
+                print(f"  painted {r['sea_chunks']} open-sea chunks into {name} ({r['tiles_written']} tiles{faded})")
+            print(f"  encoding {name} ({len(src)} source tiles, WebP q{TILE_QUALITY})")
             if cached.exists():
                 shutil.rmtree(cached)
-            export(root, s["name"], cached, TILE_QUALITY)
+            export(root, name, cached, TILE_QUALITY)
             (cached / "done").write_text("")
-        if (dest / s["name"]).exists():  # a previous build's tiles: replace them, never merge stale ones in
-            shutil.rmtree(dest / s["name"])
-        shutil.copytree(cached, dest / s["name"], ignore=shutil.ignore_patterns("done"))
+        style_dest = safe_join(dest, name)
+        if style_dest.exists():  # a previous build's tiles: replace them, never merge stale ones in
+            shutil.rmtree(style_dest)
+        shutil.copytree(cached, style_dest, ignore=shutil.ignore_patterns("done"))
         n += len(src)
         size += sum(p.stat().st_size for p in cached.rglob("*.webp"))
     if manifest["labels_url"]:
@@ -454,13 +490,14 @@ def add_sea(tiles: Path, dest: Path, manifest: dict, prefix: str) -> None:
     from sea_fog import sea_sample
 
     for s in manifest["styles"]:
-        got = sea_sample(tiles, s["name"], manifest)
+        name = safe_name(s["name"], label="style name")
+        got = sea_sample(tiles, name, manifest)
         if got is None:
             continue
         s["sea"], texture = got
-        (dest / f"sea-{s['name']}.png").write_bytes(texture)
-        s["sea_texture"] = f"{prefix}/sea-{s['name']}.png"
-        print(f"  sea for {s['name']}: {s['sea']} ({len(texture) / 1024:.0f} KiB texture)")
+        safe_join(dest, f"sea-{name}.png").write_bytes(texture)
+        s["sea_texture"] = f"{prefix}/sea-{name}.png"
+        print(f"  sea for {name}: {s['sea']} ({len(texture) / 1024:.0f} KiB texture)")
 
 
 # -- main ------------------------------------------------------------------------------------------
