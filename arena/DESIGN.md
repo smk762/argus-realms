@@ -349,6 +349,9 @@ agentify-website skill's runtime (cognizant-ai-labs/agentic-web, Apache-2.0), ve
   only. A name resolves only on an exact match, otherwise the reply lists the nearest names.
 - **CSP.** `connect-src` gains the panel's providers; `style-src` gains one hash, for the runtime's injected `<style>`.
   No third-party script: any script on the origin can read the key.
+- **The key.** The vendored runtime keeps profiles in `localStorage["nsweb-byok-profiles-v1"]` and the tab's setup in
+  `sessionStorage`. The panel says so before the first message. Persistence is the runtime's default; there is no
+  memory-only mode in this copy, and the vendored files are never edited.
 
 Later phases: standing multi-tick plans with a visible "current orders" line, the council of advisors, and publishing
 the network (`agent-manifest.json`, `.well-known/`) for other agent sites.

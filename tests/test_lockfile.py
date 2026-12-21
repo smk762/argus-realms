@@ -83,6 +83,25 @@ name = "no-version"
     assert uv_lock.unpinned_direct_dependencies(lock, "demo", ("kept", "pytest")) == []
 
 
+def test_a_missing_or_duplicated_root_package_is_an_error():
+    lock = {"package": [{"name": "other", "dependencies": [{"name": "kept"}]}]}
+    with pytest.raises(ValueError, match="demo"):
+        uv_lock.direct_dependency_names(lock, "demo")
+    doubled = {"package": [{"name": "demo"}, {"name": "demo"}]}
+    with pytest.raises(ValueError, match="2"):
+        uv_lock.direct_dependency_names(doubled, "demo")
+    underscored = {"package": [{"name": "atlas-realms", "dependencies": [{"name": "h3"}]}]}
+    assert uv_lock.direct_dependency_names(underscored, "atlas_realms") == {"h3"}
+
+
+def test_pep508_requirement_strings_count_as_distribution_names():
+    assert uv_lock.dependency_names(["numpy>=1.26", "requests[socks]==2.31", "pkg ; python_version<'3.11'"]) == {
+        "numpy",
+        "requests",
+        "pkg",
+    }
+
+
 def _sync_args_are_locked(args: str) -> bool:
     return "--locked" in args or "--frozen" in args
 

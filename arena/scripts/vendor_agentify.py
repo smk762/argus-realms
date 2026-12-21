@@ -43,6 +43,15 @@ def _wanted(skill: Path) -> list[str]:
 
 def sync(checkout: Path) -> None:
     skill = checkout / SKILL
+    dirty = subprocess.run(
+        ["git", "-C", str(checkout), "status", "--porcelain", "--", SKILL, "LICENSE"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.strip()
+    if dirty:
+        sys.exit(f"{checkout} has uncommitted changes under {SKILL} or LICENSE; pin would not match HEAD")
     commit = subprocess.run(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"],
         check=True,

@@ -533,7 +533,13 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
 
 
 def _public_cidrs(policy: dict) -> list[str]:
-    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination."""
+    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination.
+
+    Kubernetes restricts egress only when Egress is among the policy types. A policy that is not an egress policy
+    leaves every destination open, so this reports the public blocks rather than an empty list.
+    """
+    if "Egress" not in policy_types(policy):
+        return ["0.0.0.0/0", "::/0"]
     out = []
     for rule in policy.get("egress") or []:
         if not rule.get("to"):
@@ -548,6 +554,9 @@ def test_an_egress_rule_without_a_destination_counts_as_public(rule):
     in_cluster = {"to": [{"podSelector": {}}]}
     assert _public_cidrs({"egress": [in_cluster]}) == []
     assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
+    # No Egress type: Kubernetes leaves egress unrestricted, even when the spec has no egress rules.
+    assert _public_cidrs({"policyTypes": ["Ingress"]}) == ["0.0.0.0/0", "::/0"]
+    assert _public_cidrs({}) == ["0.0.0.0/0", "::/0"]
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
