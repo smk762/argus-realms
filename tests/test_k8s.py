@@ -393,6 +393,21 @@ def test_a_published_app_image_is_pinned_without_building_one(tmp_path, monkeypa
     assert pinned == [{"name": "atlas-realms", "newName": "ghcr.io/smk762/argus-realms", "newTag": "0.3.0"}]
 
 
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        ("ghcr.io/smk762/argus-realms:0.3.0", "ghcr.io/smk762/argus-realms"),
+        ("ghcr.io/smk762/argus-realms", "ghcr.io/smk762/argus-realms"),
+        ("localhost:5000/argus-realms", "localhost:5000/argus-realms"),
+        ("localhost:5000/argus-realms:build", "localhost:5000/argus-realms"),
+        ("repo:tag@sha256:" + "a" * 64, "repo"),
+        ("ghcr.io/smk762/argus-realms:0.3.0@sha256:" + "b" * 64, "ghcr.io/smk762/argus-realms"),
+    ],
+)
+def test_image_name_strips_the_tag_or_digest_and_keeps_a_registry_port(ref, expected):
+    assert k8s.image_name(ref) == expected
+
+
 @pytest.mark.parametrize("ref", ["atlas-realms", "localhost:5000/atlas-realms"])
 def test_an_image_without_a_tag_is_refused(ref):
     with pytest.raises(SystemExit, match="no tag"):
