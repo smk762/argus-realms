@@ -137,8 +137,12 @@ def _is_locked_set(record: dict, tiles: Path) -> bool:
 
 
 def _mark(record: dict, tiles: Path) -> None:
-    for area in record["areas"]:
-        (tiles / area / ".fetched").write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+    paths = [tiles / area / ".fetched" for area in record["areas"]]
+    missing = [p.parent for p in paths if not p.parent.is_dir()]
+    if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
+        raise FileNotFoundError(missing[0])
+    for path in paths:
+        path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
 
 
 def unpack(archive: Path, record: dict, tiles: Path) -> None:
