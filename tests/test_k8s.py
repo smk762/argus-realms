@@ -170,9 +170,7 @@ def test_tick_workers_pin_a_versioned_tag_and_do_not_reuse_a_cached_image():
         k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", "atlas-realms-db:ba9876543210")
     )
     tick = [
-        p
-        for p in pinned["patches"]
-        if p.get("target", {}).get("labelSelector") == "app.kubernetes.io/name=realms-tick"
+        p for p in pinned["patches"] if p.get("target", {}).get("labelSelector") == "app.kubernetes.io/name=realms-tick"
     ]
     assert tick and tick[0]["patch"].count("value: IfNotPresent") == 2
 
