@@ -129,8 +129,8 @@ modifiers = st.lists(
     st.builds(Modifier, source=st.sampled_from(["attack_bonus", "defence_bonus", "veteran", "class:tank"]),
               value=st.one_of(st.sampled_from([0.0, 0.05, 0.15, 0.2, 0.25, 0.3, -0.25]), st.floats(-3, 3))),
     max_size=4,
+    min_size=0,
 )  # fmt: skip
-modifiers = st.just([]) | modifiers  # with none on either side a roll is often a tie
 sides = st.builds(Side, unit_id=st.sampled_from(["1", "2", "garrison:x"]), hp=st.integers(1, 700), modifiers=modifiers)
 battle_tunables = st.builds(
     lambda rolls, lo, extra: DEFAULT.model_copy(
