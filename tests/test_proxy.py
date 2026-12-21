@@ -260,6 +260,53 @@ def test_full_duplex_connect_does_not_deadlock_the_relay(monkeypatch):
         server_thread.join(timeout=2)
 
 
+def test_a_slow_reader_does_not_let_the_tunnel_buffer_grow_without_bound():
+    """A peer that stops reading must apply backpressure instead of filling an unbounded bytearray."""
+    client, client_end = socket.socketpair()
+    upstream_end, upstream = socket.socketpair()
+    for sock in (client, client_end, upstream_end, upstream):
+        _shrink(sock)
+        sock.setblocking(False)
+    thread = threading.Thread(target=proxy._tunnel, args=(client_end, upstream_end), daemon=True)
+    thread.start()
+    payload = b"x" * (2 * 1024 * 1024)
+    sent = 0
+    deadline = time.monotonic() + 1.0
+    try:
+        while sent < len(payload) and time.monotonic() < deadline:
+            try:
+                n = client.send(payload[sent : sent + 65536])
+            except BlockingIOError:
+                time.sleep(0.01)
+                continue
+            if not n:
+                break
+            sent += n
+        cap = getattr(proxy, "MAX_PENDING", 256 * 1024)
+        room = _room(client) + _room(client_end) + _room(upstream_end) + _room(upstream) + cap
+        assert sent < len(payload), sent
+        assert sent <= room, (sent, room)
+        got = bytearray()
+        drain_until = time.monotonic() + 2
+        while len(got) < sent and time.monotonic() < drain_until:
+            try:
+                chunk = upstream.recv(65536)
+            except BlockingIOError:
+                time.sleep(0.01)
+                continue
+            if not chunk:
+                break
+            got.extend(chunk)
+        assert bytes(got) == payload[: len(got)]
+        assert len(got) > 0
+    finally:
+        client.close()
+        client_end.close()
+        upstream.close()
+        upstream_end.close()
+        thread.join(2)
+
+
 def test_a_tunnel_that_is_never_idle_still_ends(monkeypatch):
     """The peer sends a byte now and then, so an idle timer would start again each time."""
     monkeypatch.setattr(proxy, "MAX_TUNNEL", 0.3, raising=False)
