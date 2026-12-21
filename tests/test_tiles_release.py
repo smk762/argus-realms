@@ -94,6 +94,31 @@ def test_fetch_marks_a_set_that_is_already_there_only_when_it_is_the_published_o
     assert [m.read_text().strip() for m in marks] == [record["tag"]] * len(AREAS)
 
 
+def test_a_missing_area_directory_does_not_leave_earlier_areas_marked(tmp_path):
+    """fetch unpacks then marks. An archive missing a later area must not leave the earlier ones marked."""
+    assert len(AREAS) >= 2
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    archive = cache / "tiles-partial.tar"
+    with tarfile.open(archive, "w") as tar:
+        src = tmp_path / "manifest.json"
+        src.write_text("{}")
+        tar.add(src, arcname=f"{AREAS[0]}/manifest.json")
+    record = {
+        "tag": "tiles-partial",
+        "asset": archive.name,
+        "sha256": tr._sha256(archive),
+        "bytes": archive.stat().st_size,
+        "areas": AREAS,
+    }
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps(record))
+    tiles = tmp_path / "restored"
+    with pytest.raises(FileNotFoundError):
+        tr.fetch(AREAS, tiles, lock, cache)
+    assert list(tiles.rglob(".fetched")) == []
+
+
 def test_a_changed_archive_is_refused(tmp_path):
     archive, _, lock = _packed(tmp_path)
     data = bytearray(archive.read_bytes())
@@ -223,6 +248,22 @@ def test_a_partly_painted_arena_is_refused(tmp_path):
 def test_a_listed_but_unpainted_style_is_refused_with_or_without_the_placeholder_key(tmp_path, placeholder):
     with pytest.raises(SystemExit, match="listed but not painted: unpainted"):
         tr.check_arena(_arena(tmp_path / "arena", placeholder=placeholder, extra="unpainted"))
+
+
+def test_the_hasher_is_a_non_seekable_sink_and_matches_the_bytes_written():
+    payload = b"tile-bytes" * 100
+    sink = tr._Hasher()
+    assert sink.seekable() is False
+    with pytest.raises(Exception, match="seek|Unsupported"):
+        sink.seek(0)
+    assert sink.write(payload) == len(payload)
+    sink.writelines([b"abc", memoryview(b"de")])
+    assert sink.tell() == len(payload) + 5
+    digest = sink.sha.hexdigest()
+    again = tr._Hasher()
+    again.write(payload + b"abcde")
+    assert again.sha.hexdigest() == digest
+    assert again.size == sink.size
 
 
 def test_a_tile_set_tag_is_never_the_version(tmp_path):

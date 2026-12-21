@@ -89,6 +89,20 @@ def test_a_half_close_still_relays_the_other_direction():
         upstream_end.close()
 
 
+def _split_connect_reply(reply: bytes, recv, payload_len: int) -> tuple[bytes, bytes]:
+    """Head and tunneled payload. The read that finds the head may already hold payload bytes."""
+    head, sep, body = reply.partition(b"\r\n\r\n")
+    if sep != b"\r\n\r\n":
+        return reply, b""
+    payload = body
+    while len(payload) < payload_len:
+        chunk = recv(16)
+        if not chunk:
+            break
+        payload += chunk
+    return head, payload
+
+
 def test_bytes_after_the_connect_head_are_forwarded(monkeypatch):
     got: dict = {}
     ready = threading.Event()
@@ -130,9 +144,9 @@ def test_bytes_after_the_connect_head_are_forwarded(monkeypatch):
             if not chunk:
                 break
             reply += chunk
-        head, _, body = reply.partition(b"\r\n\r\n")
+        head, payload = _split_connect_reply(reply, client.recv, len(b"ok"))
         assert b"200" in head
-        assert (body or client.recv(16)) == b"ok"  # the relay's bytes may arrive together with the head
+        assert payload == b"ok"
         client.close()
         for _ in range(20):
             if "data" in got:
@@ -142,6 +156,29 @@ def test_bytes_after_the_connect_head_are_forwarded(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_reply_reader_keeps_payload_bytes_that_arrived_with_the_connect_head():
+    """A recv that completes the CONNECT head may already hold some or all of the tunneled payload.
+
+    Asserting a fresh recv for that payload times out or sees the close when those bytes were already consumed.
+    """
+    head = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+
+    def refuse(_n: int) -> bytes:
+        raise AssertionError("payload already arrived with the head")
+
+    got_head, payload = _split_connect_reply(head + b"ok", refuse, len(b"ok"))
+    assert b"200" in got_head
+    assert payload == b"ok"
+
+    rest = iter([b"k"])
+    _, payload = _split_connect_reply(head + b"o", lambda _n: next(rest), len(b"ok"))
+    assert payload == b"ok"
+
+    rest = iter([b"ok"])
+    _, payload = _split_connect_reply(head, lambda _n: next(rest), len(b"ok"))
+    assert payload == b"ok"
 
 
 def test_full_duplex_connect_does_not_deadlock_the_relay(monkeypatch):
@@ -221,6 +258,53 @@ def test_full_duplex_connect_does_not_deadlock_the_relay(monkeypatch):
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=2)
+
+
+def test_a_slow_reader_does_not_let_the_tunnel_buffer_grow_without_bound():
+    """A peer that stops reading must apply backpressure instead of filling an unbounded bytearray."""
+    client, client_end = socket.socketpair()
+    upstream_end, upstream = socket.socketpair()
+    for sock in (client, client_end, upstream_end, upstream):
+        _shrink(sock)
+        sock.setblocking(False)
+    thread = threading.Thread(target=proxy._tunnel, args=(client_end, upstream_end), daemon=True)
+    thread.start()
+    payload = b"x" * (2 * 1024 * 1024)
+    sent = 0
+    deadline = time.monotonic() + 1.0
+    try:
+        while sent < len(payload) and time.monotonic() < deadline:
+            try:
+                n = client.send(payload[sent : sent + 65536])
+            except BlockingIOError:
+                time.sleep(0.01)
+                continue
+            if not n:
+                break
+            sent += n
+        cap = getattr(proxy, "MAX_PENDING", 256 * 1024)
+        room = _room(client) + _room(client_end) + _room(upstream_end) + _room(upstream) + cap
+        assert sent < len(payload), sent
+        assert sent <= room, (sent, room)
+        got = bytearray()
+        drain_until = time.monotonic() + 2
+        while len(got) < sent and time.monotonic() < drain_until:
+            try:
+                chunk = upstream.recv(65536)
+            except BlockingIOError:
+                time.sleep(0.01)
+                continue
+            if not chunk:
+                break
+            got.extend(chunk)
+        assert bytes(got) == payload[: len(got)]
+        assert len(got) > 0
+    finally:
+        client.close()
+        client_end.close()
+        upstream.close()
+        upstream_end.close()
+        thread.join(2)
 
 
 def test_a_tunnel_that_is_never_idle_still_ends(monkeypatch):

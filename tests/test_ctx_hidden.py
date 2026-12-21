@@ -6,6 +6,7 @@ hidden still renders. The stylesheet is the one the arena serves at /style.css.
 """
 
 import re
+import signal
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -207,6 +208,21 @@ def _match_compound(compound: str, el: El) -> bool:
     return saw
 
 
+def _skip_parens(selector: str, i: int) -> int:
+    """Index after the matching ')' for a '(' at i, or the end of the string."""
+    depth = 0
+    n = len(selector)
+    while i < n:
+        if selector[i] == "(":
+            depth += 1
+        elif selector[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
 def _specificity(selector: str) -> tuple[int, int, int]:
     ids = len(re.findall(r"#[A-Za-z0-9_-]+", selector))
     classes = len(re.findall(r"\.[A-Za-z0-9_-]+", selector))
@@ -220,14 +236,25 @@ def _specificity(selector: str) -> tuple[int, int, int]:
             continue
         if selector[i] in "#.:[":
             if selector[i] == "[":
-                i = selector.find("]", i) + 1
+                end = selector.find("]", i)
+                # find returns -1 when ']' is missing; +1 would restart the scan at 0.
+                i = n if end == -1 else end + 1
             elif selector[i] == ":":
-                if selector.startswith(":not(", i):
-                    i += 5
+                if selector.startswith("::", i):
+                    i += 2
+                    types += 1
+                    while i < n and (selector[i].isalnum() or selector[i] in "-_"):
+                        i += 1
+                    if i < n and selector[i] == "(":
+                        i = _skip_parens(selector, i)
+                elif selector.startswith((":not(", ":is(", ":has("), i):
+                    i = selector.find("(", i) + 1
                 else:
                     i += 1
                     while i < n and (selector[i].isalnum() or selector[i] in "-_"):
                         i += 1
+                    if i < n and selector[i] == "(":
+                        i = _skip_parens(selector, i)
             else:
                 i += 1
                 while i < n and (selector[i].isalnum() or selector[i] in "-_"):
@@ -296,6 +323,17 @@ def _served_style(tmp_path: Path) -> str:
     return got.text
 
 
+def test_a_pseudo_element_counts_as_a_type_selector() -> None:
+    assert _specificity("div::before") == (0, 0, 2)
+    assert _specificity("::after") == (0, 0, 1)
+
+
+def test_a_functional_pseudo_class_argument_is_not_a_type_selector() -> None:
+    assert _specificity(":nth-child(2n+1)") == (0, 1, 0)
+    assert _specificity("div:nth-of-type(odd)") == (0, 1, 1)
+    assert _specificity(":not(span)") == (0, 0, 1)
+
+
 def test_hidden_child_of_ctx_stays_hidden(tmp_path: Path) -> None:
     css = _served_style(tmp_path)
     ctx = El("div", "ctx", frozenset(), None)
@@ -303,3 +341,24 @@ def test_hidden_child_of_ctx_stays_hidden(tmp_path: Path) -> None:
     shown_row = El("div", None, frozenset(), ctx)
     assert display_of(css, hidden_row) == "none"
     assert display_of(css, shown_row) == "flex"  # a visible row is still a flex row
+
+
+def test_unclosed_attribute_selector_does_not_loop() -> None:
+    """A matching :not() can hand _specificity a '[' with no ']'; that must finish."""
+
+    def _alarm(*_args: object) -> None:
+        raise AssertionError("malformed attribute selector did not terminate")
+
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, 1.0)
+    try:
+        # :not([unclosed) does not exclude the div, so display_of still scores the rule.
+        el = El("div", None, frozenset(), None)
+        assert display_of("div:not([unclosed) { display: block }", el) == "block"
+        # missing ']' is end-of-string: the type still counts, the open attr does not
+        assert _specificity("div[hidden") == (0, 0, 1)
+        assert _specificity("[hidden]") == (0, 1, 0)
+        assert _specificity("span[hidden]div[open") == (0, 1, 2)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous)
