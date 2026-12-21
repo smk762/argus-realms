@@ -7,6 +7,7 @@ not the test. Add a row with every new check; a rule no check fully covers stays
 | Never | Enforced by |
 |---|---|
 | A tile set's git tag (`tiles-<sha>`) read as the package version, which breaks every install | `tests/test_tiles_release.py::test_a_tile_set_tag_is_never_the_version` |
+| A tiles lock or CLI area name writing outside the tiles directory, or a release hasher whose digest disagrees with the archive after a seek | `tests/test_tiles_release.py::test_an_area_name_cannot_leave_the_tiles_directory`, `::test_the_hasher_is_an_append_only_sink` |
 | A new suite-rule violation (argus-ci's lint catalogue) | CI `suite-rules` job; `.suite-rules-baseline.json` may only shrink (it is empty) |
 | A CLAUDE.md without the argus-suite block | CI `suite` job (argus-ci suite-check) |
 | A tick that isn't a pure function of DB state plus the tick seed, so it can't be replayed | `tests/test_engine.py::test_tick_is_pure_and_replayable`, `::test_same_seed_same_battle`; `tests/test_combat.py::test_battle_is_replayable_from_its_seed`; `tests/test_tick_db.py::test_battles_are_logged_and_replayable_from_the_log`, `::test_world_round_trips_exactly` (CI `db`); for any world, orders and battle: `tests/test_engine_properties.py::test_a_tick_is_a_function_of_its_inputs`, `tests/test_rules_properties.py::test_a_battle_replays_exactly_from_its_own_result` |

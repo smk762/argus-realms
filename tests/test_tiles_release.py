@@ -1,5 +1,7 @@
 """scripts/tiles_release.py: what goes into the public archive, and what a build refuses."""
 
+import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -250,6 +252,19 @@ def test_a_listed_but_unpainted_style_is_refused_with_or_without_the_placeholder
         tr.check_arena(_arena(tmp_path / "arena", placeholder=placeholder, extra="unpainted"))
 
 
+def test_the_hasher_is_an_append_only_sink():
+    """A seek-and-rewrite must not change the digest: tarfile would otherwise hash header patches twice."""
+    h = tr._Hasher()
+    assert h.seekable() is False
+    assert h.write(b"abc") == 3
+    with pytest.raises(io.UnsupportedOperation):
+        h.seek(0)
+    h.writelines([b"de", b"f"])
+    assert h.tell() == 6
+    assert h.sha.hexdigest() == hashlib.sha256(b"abcdef").hexdigest()
+    assert h.size == 6
+
+
 def test_the_hasher_is_a_non_seekable_sink_and_matches_the_bytes_written():
     payload = b"tile-bytes" * 100
     sink = tr._Hasher()
@@ -264,6 +279,20 @@ def test_the_hasher_is_a_non_seekable_sink_and_matches_the_bytes_written():
     again.write(payload + b"abcde")
     assert again.sha.hexdigest() == digest
     assert again.size == sink.size
+
+
+def test_an_area_name_cannot_leave_the_tiles_directory(tmp_path):
+    """The lock's `areas` list is the way in: fetch joins each name onto the tiles directory."""
+    archive, record, lock = _packed(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    record["areas"] = [*record["areas"], "../outside"]
+    lock.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="area"):
+        tr.fetch(AREAS, tmp_path / "restored", lock, archive.parent)
+    assert not (outside / ".fetched").exists()
+    with pytest.raises(ValueError, match="area"):
+        tr._write_archive(["../outside"], tmp_path / "in", io.BytesIO())
 
 
 def test_a_tile_set_tag_is_never_the_version(tmp_path):

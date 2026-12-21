@@ -21,6 +21,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import IO
 
+from argus_cortex.fs import safe_join, safe_name
+
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / "var" / "tiles-areas"
 LOCK = ROOT / "data" / "tiles.lock.json"
@@ -43,6 +45,11 @@ def require_regions(areas: list[str]) -> None:
         sys.exit(f"arena regions with no tiles in this set: {', '.join(missing)}")
 
 
+def _area_dir(tiles: Path, area: str) -> Path:
+    """`tiles / area` only when `area` is one safe path segment, so a lock or CLI name cannot leave `tiles`."""
+    return safe_join(tiles, safe_name(area, label="area"))
+
+
 def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
     """The areas' public tiles as a tar that is the same, byte for byte, for the same tiles."""
     with tarfile.open(fileobj=f, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -53,7 +60,7 @@ def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
             tar.addfile(info, BytesIO(data))
 
         for area in sorted(areas):
-            src = tiles / area
+            src = _area_dir(tiles, area)
             if not (src / "manifest.json").exists():
                 sys.exit(f"{src}/manifest.json not found: export the area's tiles first (make tiles)")
             manifest = json.loads((src / "manifest.json").read_text())
@@ -96,20 +103,17 @@ def _matches(archive: Path, record: dict) -> bool:
 
 
 class _Hasher(io.RawIOBase):
-    """A write-only sink that keeps only the sha256 of what is written to it."""
+    """A non-seekable, write-only sink that keeps only the sha256 of what is written to it.
+
+    tarfile and similar writers must not seek back: a rewrite would otherwise be hashed twice and the
+    digest would not match the archive bytes.
+    """
 
     def __init__(self) -> None:
-        super().__init__()
         self.sha, self.size = hashlib.sha256(), 0
 
     def writable(self) -> bool:
         return True
-
-    def seekable(self) -> bool:
-        return False
-
-    def seek(self, *_args: object, **_kwargs: object) -> int:
-        raise io.UnsupportedOperation("seek")
 
     def write(self, data: bytes | bytearray | memoryview) -> int:
         view = memoryview(data)
@@ -125,6 +129,15 @@ class _Hasher(io.RawIOBase):
     def tell(self) -> int:
         return self.size
 
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *_args: object, **_kwargs: object) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def flush(self) -> None:
+        return None
+
 
 def _is_locked_set(record: dict, tiles: Path) -> bool:
     """Whether the tiles already there are the ones the lock names: packing them again gives its archive."""
@@ -137,7 +150,7 @@ def _is_locked_set(record: dict, tiles: Path) -> bool:
 
 
 def _mark(record: dict, tiles: Path) -> None:
-    paths = [tiles / area / ".fetched" for area in record["areas"]]
+    paths = [_area_dir(tiles, area) / ".fetched" for area in record["areas"]]
     missing = [p.parent for p in paths if not p.parent.is_dir()]
     if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
         raise FileNotFoundError(missing[0])
@@ -160,7 +173,7 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     if missing:
         sys.exit(f"{lock.name} has no tiles for: {', '.join(missing)}")
     require_regions(record["areas"])
-    there = [a for a in record["areas"] if (tiles / a).exists()]
+    there = [a for a in record["areas"] if _area_dir(tiles, a).exists()]
     if there and _is_locked_set(record, tiles):  # copied from another machine, or fetched before sets were marked
         _mark(record, tiles)
         print(f"{tiles} already holds {record['tag']}: marked as fetched")
