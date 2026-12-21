@@ -6,6 +6,7 @@ hidden still renders. The stylesheet is the one the arena serves at /style.css.
 """
 
 import re
+import signal
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -235,7 +236,9 @@ def _specificity(selector: str) -> tuple[int, int, int]:
             continue
         if selector[i] in "#.:[":
             if selector[i] == "[":
-                i = selector.find("]", i) + 1
+                end = selector.find("]", i)
+                # find returns -1 when ']' is missing; +1 would restart the scan at 0.
+                i = n if end == -1 else end + 1
             elif selector[i] == ":":
                 if selector.startswith("::", i):
                     i += 2
@@ -338,3 +341,24 @@ def test_hidden_child_of_ctx_stays_hidden(tmp_path: Path) -> None:
     shown_row = El("div", None, frozenset(), ctx)
     assert display_of(css, hidden_row) == "none"
     assert display_of(css, shown_row) == "flex"  # a visible row is still a flex row
+
+
+def test_unclosed_attribute_selector_does_not_loop() -> None:
+    """A matching :not() can hand _specificity a '[' with no ']'; that must finish."""
+
+    def _alarm(*_args: object) -> None:
+        raise AssertionError("malformed attribute selector did not terminate")
+
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, 1.0)
+    try:
+        # :not([unclosed) does not exclude the div, so display_of still scores the rule.
+        el = El("div", None, frozenset(), None)
+        assert display_of("div:not([unclosed) { display: block }", el) == "block"
+        # missing ']' is end-of-string: the type still counts, the open attr does not
+        assert _specificity("div[hidden") == (0, 0, 1)
+        assert _specificity("[hidden]") == (0, 1, 0)
+        assert _specificity("span[hidden]div[open") == (0, 1, 2)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous)
