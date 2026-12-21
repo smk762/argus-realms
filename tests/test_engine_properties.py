@@ -403,7 +403,7 @@ def priced(draw) -> tuple[int, int | float]:
 @example((12_400, 12.4))
 @example((12_340, 12.3))
 @example((int(1.2e308), 1e305))  # a limit whose milli-coins doubled exceed float max: once taken for no limit at all
-@example((int(1.2e308), 1.8e305))  # a limit whose product with 1000 overflows to inf, covering the infinite-limit branch
+@example((int(1.2e308), 1.8e305))  # a limit whose product with 1000 overflows to inf, covering the infinite branch
 def test_the_confirmed_price_check_is_exact_for_a_price_of_any_size(case):
     """`over_price` refuses exactly when the price is more than half a milli-coin over the limit, where the limit is
     the confirmed coins times 1000 as a float computes it (so 12.4 covers 12400). Checked in exact fractions."""
