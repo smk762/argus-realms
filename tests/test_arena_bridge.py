@@ -160,13 +160,87 @@ def test_a_save_cannot_run_code(arena, tmp_path):
 
 
 def test_design_treats_a_localstorage_save_as_untrusted():
-    """The save blob is writable by any script on the origin, so DESIGN must not claim origin-only trust."""
+    """The save blob is writable by any script on the origin: DESIGN and bridge must validate a raw JSON envelope first
+    and never unpickle untrusted bytes."""
     text = (ROOT / "arena" / "DESIGN.md").read_text()
     assert "Pickle only ever reads the player's own save from their own origin" not in text
-    assert "_SaveUnpickler" in text
+    assert "not a trust boundary" not in text
+    assert "_SaveUnpickler" not in text
     bridge = (ROOT / "arena" / "py" / "arena_bridge.py").read_text()
-    assert "pickle.loads" not in bridge
-    assert "_SaveUnpickler" in bridge
+    assert "import pickle" not in bridge
+    assert "pickle." not in bridge
+    assert "_SaveUnpickler" not in bridge
+
+
+def test_restore_validates_raw_envelope_before_payload_and_blocks_atlas_realms_gadgets(arena, monkeypatch):
+    import base64
+    import zlib
+
+    from atlas_realms.rules.dice import Dice
+
+    called = []
+    orig_init = Dice.__init__
+
+    def tracked_init(self, seed: bytes) -> None:
+        called.append(seed)
+        orig_init(self, seed)
+
+    monkeypatch.setattr(Dice, "__init__", tracked_init)
+
+    class _Gadget:
+        def __reduce__(self):
+            return (Dice, (b"attacker-controlled",))
+
+    import pickle
+
+    # Craft an untrusted localStorage["arena-save"] pickle naming an allowed atlas_realms class, even with a bogus
+    # format version and build hash. Entering via the worker's handle({"op": "restore", ...}) route must reject it
+    # before any constructor runs.
+    gadget_blob = base64.b64encode(
+        zlib.compress(pickle.dumps({"v": 999, "build": "wrong-build", "session": _Gadget()}))
+    ).decode()
+    target = Arena(REGIONS)
+    resp = json.loads(target.handle(json.dumps({"op": "restore", "blob": gadget_blob, "now": 0.0})))
+    assert resp["status"] == 422
+    assert called == []
+
+    # Envelope checks (version, build hash, region) must run on the raw envelope before touching payload bytes.
+    for env in (
+        {"v": 999, "build": target.build, "region": "cook-strait"},
+        {"v": 4, "build": "other-build", "region": "cook-strait"},
+        {"v": 4, "build": target.build, "region": "atlantis"},
+    ):
+        raw_env = json.dumps(env).encode() + b"\nnot-valid-zlib"
+        bad_env_blob = base64.b64encode(raw_env).decode()
+        r = json.loads(target.handle(json.dumps({"op": "restore", "blob": bad_env_blob, "now": 0.0})))
+        assert r["status"] == 409
+
+
+def test_save_restore_roundtrips_battles_history_and_orders():
+    a = Arena(REGIONS)
+    a.call(
+        "POST",
+        "/api/solo",
+        {"name": "Patron", "unit_class": "tank", "tick_every": 0.25, "subscriber": True, "seed": SEED},
+        now=0.0,
+    )
+    a.call("POST", "/api/solo/local/looks", {"shield": "gold"}, now=0.0)
+    st0 = a.call("GET", "/api/solo/local/state", now=0.0)
+    bots = [u for u in st0["units"] if u["user_id"] != st0["you"]]
+    a.call("POST", "/api/solo/local/orders", {"kind": "move", "payload": {"to": bots[0]["hex"]}}, now=0.0)
+    a.call("GET", "/api/solo/local/state", now=20.0)  # 120 ticks: battles, captures, events, order results
+    a.call("POST", "/api/solo/local/orders", {"kind": "shield", "payload": {"on": True}}, now=20.0)  # pending order
+    assert a.session.battles and a.session.events and a.session.results and a.session._pending
+
+    resp = json.loads(a.handle(json.dumps({"op": "save"})))
+    assert resp["status"] == 200
+    b = Arena(REGIONS)
+    restored = json.loads(b.handle(json.dumps({"op": "restore", "blob": resp["body"]["blob"], "now": 20.0})))
+    assert restored["status"] == 200
+    assert b.call("GET", "/api/solo/local/state", now=30.0) == a.call("GET", "/api/solo/local/state", now=30.0)
+    assert b.call("GET", "/api/solo/local/report?since=0", now=30.0) == a.call(
+        "GET", "/api/solo/local/report?since=0", now=30.0
+    )
 
 
 def test_a_shield_restore_that_is_refused_still_loads_the_game(arena):

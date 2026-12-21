@@ -11,17 +11,17 @@ game. The shared world's drand beacon is not used here.
 Regions: the arena offers several maps (`regions.json`: an id, a title, the world manifest, the land outline and the
 spawn points of each). A new game picks one; the session remembers it, and a restored save says which it is.
 
-Saving: `save()` returns the session as a compressed, versioned blob for the client's localStorage, `restore()`
-reads one back. A blob from another build of the rules is refused (409) rather than loaded into changed dataclasses.
+Saving: `save()` returns the session as a versioned JSON envelope plus compressed JSON state for the client's
+localStorage, `restore()` checks the raw envelope (format version, rules-build hash, region) first and then validates
+the JSON session as data only. A blob from another build or map is refused (409) and any malformed blob is refused
+(422) so the client starts a fresh game.
 """
 
 import base64
 import contextlib
 import hashlib
-import io
 import json
 import os
-import pickle
 import sys
 import threading
 import types
@@ -55,16 +55,23 @@ def _stub_db_driver() -> None:
 _stub_db_driver()
 
 from argus_cortex.fs import safe_join  # noqa: E402
-from pydantic import ValidationError  # noqa: E402
+from pydantic import BaseModel, ConfigDict, ValidationError  # noqa: E402
 
+from atlas_realms.bots import Bot  # noqa: E402
 from atlas_realms.news import STRAIT  # noqa: E402
 from atlas_realms.protocol import Control, Looks, NewSolo, OrderIn, check_new, meta  # noqa: E402
+from atlas_realms.rules.combat import BattleResult  # noqa: E402
+from atlas_realms.rules.tunables import Tunables  # noqa: E402
 from atlas_realms.solo import Session, build_world  # noqa: E402
+from atlas_realms.tick.engine import BattleRecord  # noqa: E402
+from atlas_realms.tick.world import Contract, Order, World  # noqa: E402, F401
 
 SID = "local"
-# 2: the open strait (all-sea chunks in the block are playable); 3: regions (the session records its map).
-# Older saves are refused.
-SAVE_VERSION = 3
+# 2: the open strait (all-sea chunks in the block are playable); 3: regions (the session records its map);
+# 4: raw JSON envelope + compressed JSON session (no pickle). Older saves are refused.
+SAVE_VERSION = 4
+MAX_ENVELOPE_BYTES = 1024
+MAX_SAVE_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -103,20 +110,116 @@ def load_regions(index: Path, root: Path) -> list[Region]:
     return out
 
 
-class _SaveUnpickler(pickle.Unpickler):
-    """Unpickles a save without running arbitrary code: a blob may come from anywhere (an edited localStorage entry, a
-    save someone shared), so it may only name the game's own classes, never a function or another module's names."""
+class _SavedBattle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    def find_class(self, module: str, name: str):
-        if (module == "atlas_realms" or module.startswith("atlas_realms.")) and "." not in name:
-            obj = super().find_class(module, name)
-            if isinstance(obj, type) and obj.__module__ == module:
-                return obj
-        raise pickle.UnpicklingError(f"a save may not reference {module}.{name}")
+    hex: str
+    attacker_unit: int
+    defender_unit: int | None
+    seed_hex: str
+    result: BattleResult
+    defender_user: int | None = None
+    shield_absorbed: int = 0
+
+    @classmethod
+    def from_record(cls, b: BattleRecord) -> "_SavedBattle":
+        return cls(
+            hex=b.hex,
+            attacker_unit=b.attacker_unit,
+            defender_unit=b.defender_unit,
+            seed_hex=b.seed.hex(),
+            result=b.result,
+            defender_user=b.defender_user,
+            shield_absorbed=b.shield_absorbed,
+        )
+
+    def to_record(self) -> BattleRecord:
+        return BattleRecord(
+            hex=self.hex,
+            attacker_unit=self.attacker_unit,
+            defender_unit=self.defender_unit,
+            seed=bytes.fromhex(self.seed_hex),
+            result=self.result,
+            defender_user=self.defender_user,
+            shield_absorbed=self.shield_absorbed,
+        )
 
 
-def _load_save(raw: bytes):
-    return _SaveUnpickler(io.BytesIO(raw)).load()
+class _SavedSession(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    world: World
+    bots: list[Bot]
+    names: dict[int, str]
+    secret_hex: str
+    tick_every: float
+    paused: bool
+    t: Tunables
+    region: str
+    desk: dict[str, str]
+    battles: list[tuple[int, _SavedBattle]]
+    results: list[tuple[int, str]]
+    history: list[tuple[int, _SavedBattle]]
+    looks: dict[int, str]
+    events: list[dict]
+    pending: list[Order]
+    next_order: int
+    last: float
+
+    @classmethod
+    def from_session(cls, s: Session) -> "_SavedSession":
+        return cls(
+            world=s.world,
+            bots=s.bots,
+            names=s.names,
+            secret_hex=s.secret.hex(),
+            tick_every=s.tick_every,
+            paused=s.paused,
+            t=s.t,
+            region=s.region,
+            desk=s.desk,
+            battles=[(tick, _SavedBattle.from_record(b)) for tick, b in s.battles],
+            results=list(s.results.items()),
+            history=[(tick, _SavedBattle.from_record(b)) for tick, b in s.history],
+            looks=s.looks,
+            events=s.events,
+            pending=s._pending,
+            next_order=s._next_order,
+            last=s._last,
+        )
+
+    def to_session(self) -> Session:
+        return Session(
+            world=self.world,
+            bots=self.bots,
+            names=self.names,
+            secret=bytes.fromhex(self.secret_hex),
+            tick_every=self.tick_every,
+            paused=self.paused,
+            t=self.t,
+            region=self.region,
+            desk=self.desk,
+            battles=[(tick, b.to_record()) for tick, b in self.battles],
+            results=dict(self.results),
+            history=[(tick, b.to_record()) for tick, b in self.history],
+            looks=self.looks,
+            events=self.events,
+            _pending=self.pending,
+            _next_order=self.next_order,
+            _last=self.last,
+            lock=threading.Lock(),
+        )
+
+
+def _decompress_save(data: bytes, limit: int = MAX_SAVE_BYTES) -> bytes:
+    d = zlib.decompressobj()
+    out = d.decompress(data, limit + 1)
+    if len(out) > limit or d.unconsumed_tail:
+        raise ValueError("save exceeds size limit")
+    out += d.flush()
+    if len(out) > limit or not d.eof:
+        raise ValueError("corrupt or oversized save")
+    return out
 
 
 class HttpError(Exception):
@@ -257,28 +360,41 @@ class Arena:
     # -- saving ---------------------------------------------------------------------------------
 
     def save(self) -> str:
-        """The session as text for localStorage: base64(zlib(pickle)), with the save format and rules build."""
+        """The session as text for localStorage: base64(envelope_json + '\\n' + zlib(session_json))."""
         s = self._get(SID)
-        fields = {k: v for k, v in vars(s).items() if k != "lock"}
-        raw = pickle.dumps({"v": SAVE_VERSION, "build": self.build, "session": fields}, protocol=5)
-        return base64.b64encode(zlib.compress(raw, 6)).decode()
+        env = json.dumps({"v": SAVE_VERSION, "build": self.build, "region": s.region}, separators=(",", ":")).encode()
+        body = _SavedSession.from_session(s).model_dump_json().encode()
+        return base64.b64encode(env + b"\n" + zlib.compress(body, 6)).decode()
 
     def restore(self, blob: str, now: float, away: str | None = None) -> dict:
-        """Load a save. `away` is what the client's "When away" setting did as the tab closed: "pause" keeps the time
-        it was closed out of the game, "shield" raises the shield before the missed ticks are caught up."""
+        """Load a save. Validates the raw JSON envelope (version, rules-build hash, region) before decompressing or
+        parsing the JSON session payload. `away` is what the client's "When away" setting did as the tab closed:
+        "pause" keeps the time it was closed out of the game, "shield" raises the shield before catch-up."""
+        if not isinstance(blob, str):
+            raise HttpError(422, "unreadable save")
         try:
-            data = _load_save(zlib.decompress(base64.b64decode(blob)))
+            raw = base64.b64decode(blob.encode("ascii"), validate=True)
+            nl = raw.find(b"\n", 0, MAX_ENVELOPE_BYTES + 1)
+            if nl < 0:
+                raise ValueError("missing save envelope")
+            env = json.loads(raw[:nl])
         except Exception as e:
             raise HttpError(422, "unreadable save") from e
-        if not isinstance(data, dict) or not isinstance(data.get("session"), dict):
+        if not isinstance(env, dict):
             raise HttpError(422, "unreadable save")
-        if data.get("v") != SAVE_VERSION or data.get("build") != self.build:
+        if env.get("v") != SAVE_VERSION or env.get("build") != self.build:
             raise HttpError(409, "saved by another version of the game")
-        if data["session"].get("region") not in self.regions:
+        region = env.get("region")
+        if not isinstance(region, str) or region not in self.regions:
             raise HttpError(409, "saved on a map this build doesn't have")
-        s = Session.__new__(Session)
-        vars(s).update(data["session"])
-        s.lock = threading.Lock()
+        try:
+            body = _decompress_save(raw[nl + 1 :])
+            saved = _SavedSession.model_validate_json(body)
+            if saved.region != region:
+                raise ValueError("save region mismatch")
+            s = saved.to_session()
+        except Exception as e:
+            raise HttpError(422, "unreadable save") from e
         if away == "pause":
             s.paused = True
             s._last = now
