@@ -648,7 +648,55 @@ def test_hunt_mode_chases_the_nemesis_for_an_hour_a_day():
     out = step(out.world, n=58)
     assert out.world.units[1].hunting
     out = step(out.world)  # the hour is up
-    assert not out.world.units[1].hunting and out.world.units[1].hunt_used == 60
+    u = out.world.units[1]
+    assert not u.hunting and u.hunt_used == 60
+    assert u.pursue is None and u.path == []
+
+
+def test_the_daily_hunt_budget_stops_the_chase():
+    w = make_world(spawn=None, radius=8)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 7))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt], n=60)
+    assert out.world.units[1].hunting and out.world.units[1].pursue == 2
+    out = step(out.world)
+    u = out.world.units[1]
+    assert not u.hunting and u.hunt_used == 60
+    assert u.pursue is None and u.path == []
+    before = u.hex
+    out = step(out.world)
+    assert out.world.units[1].hex == before and out.world.units[1].pursue is None
+
+
+def test_ending_a_hunt_stops_the_chase():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt])
+    assert out.world.units[1].pursue == 2 and out.world.units[1].path
+    off = Order(id=111, user_id=1, kind="hunt", payload={"on": False}, seq=111)
+    out = step(out.world, [off])
+    u = out.world.units[1]
+    assert not u.hunting and u.pursue is None and u.path == []
+    out = step(out.world)
+    assert out.world.units[1].hex == CENTRE and out.world.units[1].pursue is None
+
+
+def test_clearing_the_nemesis_stops_the_hunt_chase():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt])
+    clear = Order(id=112, user_id=1, kind="nemesis", payload={}, seq=112)
+    out = step(out.world, [clear])
+    u = out.world.units[1]
+    assert not u.hunting and u.pursue is None and u.path == []
 
 
 def test_pursuing_a_unit_on_your_own_hex_waits_for_it_to_move():

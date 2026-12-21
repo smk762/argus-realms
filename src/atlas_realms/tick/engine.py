@@ -351,7 +351,7 @@ class _Tick:
             return "patron perk"
         if user is None and clan is None:
             me.nemesis_user = me.nemesis_clan = None
-            u.hunting = False
+            self._stop_hunt(u)
             return "ok"
         if me.nemesis_tick is not None and self.tick - me.nemesis_tick < _ticks(t.nemesis_change_hours * 3600, t):
             return "cooldown"
@@ -370,7 +370,7 @@ class _Tick:
 
     def _order_hunt(self, u: Unit, on: bool) -> str:
         if not on:
-            u.hunting = False
+            self._stop_hunt(u)
             return "ok"
         me = self.w.users[u.user_id]
         if not me.subscriber:
@@ -387,6 +387,13 @@ class _Tick:
         u.hunting = True
         return "ok"
 
+    def _stop_hunt(self, u: Unit) -> None:
+        """End hunt mode and drop the chase it started, so pursuits() does not keep following the nemesis."""
+        if not u.hunting:
+            return
+        u.hunting = False
+        u.pursue, u.path, u.progress = None, [], 0.0
+
     def hunts(self) -> None:
         """Hunt mode: chase the nearest nemesis unit, or else march on the nearest nemesis land."""
         w, t = self.w, self.t
@@ -396,7 +403,7 @@ class _Tick:
             if not u.hunting:
                 continue
             if not u.on_map or u.shield_hp or u.hunt_used >= budget:
-                u.hunting = False
+                self._stop_hunt(u)
                 continue
             u.hunt_used, u.hunt_day = u.hunt_used + 1, _day(self.tick, t)
             current = self.by_user.get(u.pursue) if u.pursue is not None else None
