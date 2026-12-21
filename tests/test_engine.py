@@ -844,6 +844,24 @@ def test_buying_a_bots_city_pays_its_purse_and_moves_the_city():
     ).order_results == {131: "not a bot's city"}
 
 
+def test_buying_a_bots_city_clears_its_capital_flag():
+    """A bought city is ordinary land: the buyer does not inherit capital income, garrison or defence."""
+    from atlas_realms.tick.engine import garrison_max, hex_income_per_hour
+
+    w = services_world()
+    city = w.hexes[RING1[2]]
+    city.owner_id, city.owner_since_tick, city.garrison_hp = 2, 0, 30
+    city.is_user_capital = True
+    out = step(w, [Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2]}, seq=130)])
+    assert out.order_results == {130: "ok"}
+    h = out.world.hexes[RING1[2]]
+    assert h.owner_id == 1 and h.is_user_capital is False
+    assert hex_income_per_hour(h, out.world.tick) == hex_income_per_hour(
+        Hex(h3=h.h3, zone=h.zone, tier=h.tier, owner_id=1, owner_since_tick=h.owner_since_tick), out.world.tick
+    )
+    assert garrison_max(h) == DEFAULT.city_garrison_hp
+
+
 def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():
     from atlas_realms.tick.engine import city_price, coins_shown, quote
 

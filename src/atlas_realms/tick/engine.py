@@ -588,6 +588,7 @@ class _Tick:
         w.users[h.owner_id].treasury += price  # the bot's purse, which killing it loots
         self.out.ledger.append(_entry(h.owner_id, price, "sold_city"))
         h.owner_id, h.owner_since_tick, h.flip_user_id, h.flip_progress = user_id, self.tick, None, 0
+        h.is_user_capital = False  # a bought city is never the buyer's capital; same as _transfer
         return "ok"
 
     def _contract(self, bot: int, hirer: int, kind: str | None = None) -> Contract | None:
