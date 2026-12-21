@@ -1,8 +1,11 @@
 """Python dependencies install from uv.lock, so a range in pyproject.toml cannot float under CI."""
 
+import re
 import sys
 import tomllib
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -80,8 +83,21 @@ name = "no-version"
     assert uv_lock.unpinned_direct_dependencies(lock, "demo", ("kept", "pytest")) == []
 
 
+def _sync_args_are_locked(args: str) -> bool:
+    return "--locked" in args or "--frozen" in args
+
+
+def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: str = "") -> None:
+    pattern = r"\$\(UV\) sync\b([^\n]*)" if makefile else r"uv sync\b([^\n]*)"
+    found = list(re.finditer(pattern, text))
+    if makefile:
+        assert found, "Makefile has no uv sync"
+    for match in found:
+        assert _sync_args_are_locked(match.group(1)), label or match.group(0)
+
+
 def test_install_uses_the_lock():
-    assert "sync --locked" in (ROOT / "Makefile").read_text()
+    _assert_every_sync_is_locked((ROOT / "Makefile").read_text(), makefile=True)
     # GitHub Actions runs both extensions. An empty match must fail: a missing or
     # renamed workflows directory, or only *.yaml files, would otherwise pass.
     workflows_dir = ROOT / ".github" / "workflows"
@@ -91,4 +107,13 @@ def test_install_uses_the_lock():
         text = path.read_text()
         assert "uv pip install" not in text, path.name
         if "uv sync" in text:
-            assert "uv sync --locked" in text, path.name
+            _assert_every_sync_is_locked(text, label=path.name)
+
+
+def test_lock_check_rejects_a_second_unlocked_uv_sync():
+    mixed = "run: uv sync --locked --python 3.12\nrun: uv sync --python 3.12\n"
+    with pytest.raises(AssertionError):
+        _assert_every_sync_is_locked(mixed)
+    makefile = "install:\n\t$(UV) sync --locked --python 3.12\nextra:\n\t$(UV) sync --python 3.12\n"
+    with pytest.raises(AssertionError):
+        _assert_every_sync_is_locked(makefile, makefile=True)
