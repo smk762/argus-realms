@@ -345,13 +345,12 @@ def check_tick(before: World, out: TickOutput, t: Tunables, orders: list[Order] 
         assert b.hex in w.hexes and b.attacker_unit in w.units and b.shield_absorbed >= 0
 
 
-@given(world=worlds(), t=st.sampled_from(TUNABLES), data=st.data())
 # fmt: off
+@given(world=worlds(), t=st.sampled_from(TUNABLES), data=st.data())
 # An offer too big to be a float, with a confirmed price: the price check once raised instead of answering.
 @example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1), 2: User(id=2, bot=True)}), t=DEFAULT, data=[Order(id=1, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": 1e308, "max_price": 1}, seq=1), Order(id=2, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": "9" * 4300, "max_price": 1}, seq=2)])
 # `true` where a player's or a clan's number belongs: it found player 1 and was then kept as the contract's bot.
 @example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1, bot=True, clan_id=1), 2: User(id=2, subscriber=True, treasury=400_000)}), t=DEFAULT, data=[Order(id=1, user_id=2, kind="hire", payload={"bot": True, "kind": "guard"}, seq=1), Order(id=2, user_id=2, kind="nemesis", payload={"clan": True}, seq=2)])
-# fmt: on
 def test_a_tick_takes_any_orders_and_keeps_the_books(world, t, data):
     orders = data if isinstance(data, list) else data.draw(order_batches(world), label="orders")
     untouched = copy.deepcopy(world)
@@ -363,6 +362,7 @@ def test_a_tick_takes_any_orders_and_keeps_the_books(world, t, data):
         nxt = run_tick(out.world, [], b"property-secret", t)
         check_tick(out.world, nxt, t)
         out = nxt
+# fmt: on
 
 
 @given(world=worlds(), t=st.sampled_from(TUNABLES), data=st.data())
