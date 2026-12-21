@@ -28,7 +28,7 @@ const later = await key("?v=def", 1000 + 60_000);
 console.log(JSON.stringify({ madeUp: [...madeUp], current, later, readsInAMinute, tile }));
 """
 
-# A rejecting manifest read must not be stored as "no versions". The next call, even in the same minute, reads again.
+# A rejecting manifest read must reject rather than fall back to "no versions", and the next call reads again.
 FAILURE = """
 import { readFileSync } from "node:fs";
 const src = readFileSync(process.argv[1], "utf8");
@@ -38,7 +38,13 @@ const manifest = { styles: [{ name: "tolkien", layers: [{ layer: "coast", versio
 let failed = 0;
 const down = { get: async () => { failed++; throw new Error("R2 is down"); } };
 const missed = [];
-for (let i = 0; i < 5; i++) missed.push(await publishedVersion(down, "nz", "coast-tolkien", 1000));
+for (let i = 0; i < 5; i++) {
+  try {
+    await publishedVersion(down, "nz", "coast-tolkien", 1000);
+  } catch (err) {
+    missed.push(err.message);
+  }
+}
 let recoveredReads = 0;
 const back = { get: async () => (recoveredReads++, { json: async () => manifest }) };
 const recovered = await publishedVersion(back, "nz", "coast-tolkien", 1000);
@@ -60,11 +66,11 @@ def test_only_the_published_version_gets_its_own_cache_entry():
 
 @pytest.mark.skipif(NODE is None, reason="needs node")
 def test_failed_manifest_read_is_not_cached_as_no_versions():
-    """A rejecting manifest read must not stick for the minute: the next request reads it again and keeps `v`."""
+    """A rejecting manifest read rejects instead of stripping `v`, and the next request reads it again."""
     cmd = [NODE, "--input-type=module", "-e", FAILURE, str(EDGE)]
     got = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60).stdout)
     assert got["failed"] == 5
-    assert got["missed"] == [None, None, None, None, None]
+    assert got["missed"] == ["R2 is down"] * 5
     assert got["recovered"] == "abc"
     assert got["recoveredReads"] == 1
     assert got["recoveredKey"] == got["tile"] + "?v=abc"
