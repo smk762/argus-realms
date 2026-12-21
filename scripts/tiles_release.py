@@ -10,6 +10,7 @@ published asset is never replaced. The release is public: a patron-only style is
 
 import argparse
 import hashlib
+import io
 import json
 import shutil
 import sys
@@ -19,6 +20,8 @@ import urllib.request
 from io import BytesIO
 from pathlib import Path
 from typing import IO
+
+from argus_cortex.fs import safe_join, safe_name
 
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / "var" / "tiles-areas"
@@ -42,6 +45,11 @@ def require_regions(areas: list[str]) -> None:
         sys.exit(f"arena regions with no tiles in this set: {', '.join(missing)}")
 
 
+def _area_dir(tiles: Path, area: str) -> Path:
+    """`tiles / area` only when `area` is one safe path segment, so a lock or CLI name cannot leave `tiles`."""
+    return safe_join(tiles, safe_name(area, label="area"))
+
+
 def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
     """The areas' public tiles as a tar that is the same, byte for byte, for the same tiles."""
     with tarfile.open(fileobj=f, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -52,7 +60,7 @@ def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
             tar.addfile(info, BytesIO(data))
 
         for area in sorted(areas):
-            src = tiles / area
+            src = _area_dir(tiles, area)
             if not (src / "manifest.json").exists():
                 sys.exit(f"{src}/manifest.json not found: export the area's tiles first (make tiles)")
             manifest = json.loads((src / "manifest.json").read_text())
@@ -94,20 +102,37 @@ def _matches(archive: Path, record: dict) -> bool:
     return archive.stat().st_size == record["bytes"] and _sha256(archive) == record["sha256"]
 
 
-class _Hasher(BytesIO):
-    """A file that keeps only the sha256 of what is written to it."""
+class _Hasher:
+    """A non-seekable sink that keeps only the sha256 of what is written to it.
+
+    tarfile and similar writers must not seek back: a rewrite would otherwise be hashed twice and the
+    digest would not match the archive bytes.
+    """
 
     def __init__(self) -> None:
-        super().__init__()
         self.sha, self.size = hashlib.sha256(), 0
 
-    def write(self, data: bytes) -> int:
-        self.sha.update(data)
-        self.size += len(data)
-        return len(data)
+    def write(self, data) -> int:
+        view = memoryview(data)
+        self.sha.update(view)
+        self.size += view.nbytes
+        return view.nbytes
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
 
     def tell(self) -> int:
         return self.size
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *_args, **_kwargs):
+        raise io.UnsupportedOperation("seek")
+
+    def flush(self) -> None:
+        return None
 
 
 def _is_locked_set(record: dict, tiles: Path) -> bool:
@@ -122,7 +147,9 @@ def _is_locked_set(record: dict, tiles: Path) -> bool:
 
 def _mark(record: dict, tiles: Path) -> None:
     for area in record["areas"]:
-        (tiles / area / ".fetched").write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+        (_area_dir(tiles, area) / ".fetched").write_text(
+            record["tag"] + "\n"
+        )  # `make preview` leaves a marked set alone
 
 
 def unpack(archive: Path, record: dict, tiles: Path) -> None:
@@ -140,7 +167,7 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     if missing:
         sys.exit(f"{lock.name} has no tiles for: {', '.join(missing)}")
     require_regions(record["areas"])
-    there = [a for a in record["areas"] if (tiles / a).exists()]
+    there = [a for a in record["areas"] if _area_dir(tiles, a).exists()]
     if there and _is_locked_set(record, tiles):  # copied from another machine, or fetched before sets were marked
         _mark(record, tiles)
         print(f"{tiles} already holds {record['tag']}: marked as fetched")
