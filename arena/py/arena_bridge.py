@@ -81,9 +81,13 @@ class Region:
 
 
 def _under(root: Path, rel: str) -> Path:
-    """`rel`, a path read from the index, under `root`; one that leaves it is refused."""
+    """`rel`, a path read from the index, under `root`; one that leaves it is refused.
+
+    `\\` is a separator on Windows and a literal character on POSIX. Normalise it to `/` before the containment
+    check so a Windows-style traversal cannot hide as a single filename under `root`.
+    """
     try:
-        return safe_join(root, rel, label="regions")
+        return safe_join(root, rel.replace("\\", "/"), label="regions")
     except ValueError as exc:
         raise ValueError(f"regions: {rel!r} is outside {root}") from exc
 

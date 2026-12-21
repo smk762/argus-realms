@@ -215,19 +215,41 @@ def test_a_region_path_outside_the_root_is_refused(tmp_path, key):
     assert load_regions(index, root)[0].outline == (root / "x.json").resolve()
     for outside in ("../x.json", str(tmp_path / "x.json")):
         index.write_text(json.dumps({"regions": [{**region, key: outside}]}))
-        with pytest.raises(ValueError, match="outside"):
+        with pytest.raises(ValueError) as caught:
             load_regions(index, root)
+        assert str(caught.value) == f"regions: {outside!r} is outside {root}"
 
 
 @pytest.mark.parametrize("key", ["manifest", "outline"])
 @pytest.mark.parametrize("rel", [".", "", "x.json\\..\\..\\x.json"])
 def test_a_region_path_that_safe_join_refuses_is_refused(tmp_path, key, rel):
-    """`.` and `` resolve to the root, which `_under` used to accept; a backslash is a Windows separator."""
+    """`.` and `` resolve to the root, which `_under` used to accept.
+
+    `x.json\\..\\..\\x.json` is a traversal once `\\` is a `/`. On POSIX the un-normalised string is one filename
+    inside the root; a file of that name must still be refused, with the path as it was written.
+    """
     root = tmp_path / "data"
     root.mkdir()
     (root / "x.json").write_text("{}")
+    literal = root / rel
+    if rel == "x.json\\..\\..\\x.json" and literal.parent == root:
+        literal.write_text("{}")
     region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
     index = root / "regions.json"
     index.write_text(json.dumps({"regions": [{**region, key: rel}]}))
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError) as caught:
         load_regions(index, root)
+    assert str(caught.value) == f"regions: {rel!r} is outside {root}"
+
+
+def test_a_backslash_in_a_region_path_is_a_slash_before_the_containment_check(tmp_path):
+    """`sub\\x.json` is not a filename and not a refusal: `load_regions` normalises `\\` to `/` first."""
+    root = tmp_path / "data"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "x.json").write_text('{"ok": true}')
+    region = {"id": "x", "title": "X", "manifest": "sub\\x.json", "outline": "sub\\x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [region]}))
+    loaded = load_regions(index, root)
+    assert loaded[0].outline == (root / "sub" / "x.json").resolve()
+    assert loaded[0].manifest == {"ok": True}
