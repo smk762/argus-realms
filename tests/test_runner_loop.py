@@ -87,6 +87,84 @@ def test_a_loop_keeps_ticking_when_reconnect_fails_during_a_database_outage(
     assert conns[0].closed
 
 
+def test_a_loop_retries_when_connect_and_migrate_fail_at_startup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A database that is down when the worker starts must not end a looping worker."""
+    conns: list[_Conn] = []
+    connects = {"n": 0}
+
+    def connect(dsn: str | None = None) -> _Conn:
+        connects["n"] += 1
+        if connects["n"] == 1:
+            raise psycopg.OperationalError("connection refused")
+        conn = _Conn()
+        conns.append(conn)
+        return conn
+
+    migrates = {"n": 0}
+
+    def migrate(conn: _Conn) -> list[str]:
+        migrates["n"] += 1
+        if migrates["n"] == 1:
+            raise psycopg.OperationalError("the database system is starting up")
+        return []
+
+    seen: list[_Conn] = []
+
+    def run_once(conn: _Conn, **_kw: object) -> None:
+        seen.append(conn)
+        raise SystemExit("ticked")
+
+    monkeypatch.setattr(runner, "connect", connect)
+    monkeypatch.setattr(runner, "migrate", migrate)
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", ["runner", "--heartbeat", str(tmp_path / "heartbeat"), "--loop"])
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert (tmp_path / "heartbeat").exists()
+    assert connects["n"] == 3  # refused, connected, replaced after migrate lost it
+    assert migrates["n"] == 2
+    assert seen == [conns[1]]
+    assert conns[0].closed
+
+
+def test_a_loop_retries_when_the_first_migration_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A migrate error that leaves the connection usable is still just one failed attempt."""
+    conn = _Conn()
+    migrates = {"n": 0}
+
+    def migrate(_conn: _Conn) -> list[str]:
+        migrates["n"] += 1
+        if migrates["n"] == 1:
+            raise RuntimeError("migration lock busy")
+        return []
+
+    def run_once(_conn: _Conn, **_kw: object) -> None:
+        raise SystemExit("ticked")
+
+    monkeypatch.setattr(runner, "connect", lambda dsn=None: conn)
+    monkeypatch.setattr(runner, "migrate", migrate)
+    monkeypatch.setattr(runner, "run_once", run_once)
+    monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(sys, "argv", ["runner", "--heartbeat", str(tmp_path / "heartbeat"), "--loop"])
+    with pytest.raises(SystemExit, match="ticked"):
+        runner.main()
+    assert migrates["n"] == 2
+    assert (tmp_path / "heartbeat").exists()
+
+
+def test_one_tick_still_raises_when_startup_connect_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def connect(dsn: str | None = None) -> _Conn:
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(runner, "connect", connect)
+    monkeypatch.setattr(sys, "argv", _argv(tmp_path))
+    with pytest.raises(psycopg.OperationalError, match="connection refused"):
+        runner.main()
+
+
 def test_one_tick_still_raises_and_the_heartbeat_is_still_touched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
