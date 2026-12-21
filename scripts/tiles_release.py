@@ -10,6 +10,7 @@ published asset is never replaced. The release is public: a patron-only style is
 
 import argparse
 import hashlib
+import io
 import json
 import shutil
 import sys
@@ -94,17 +95,32 @@ def _matches(archive: Path, record: dict) -> bool:
     return archive.stat().st_size == record["bytes"] and _sha256(archive) == record["sha256"]
 
 
-class _Hasher(BytesIO):
-    """A file that keeps only the sha256 of what is written to it."""
+class _Hasher(io.RawIOBase):
+    """A write-only sink that keeps only the sha256 of what is written to it."""
 
     def __init__(self) -> None:
         super().__init__()
         self.sha, self.size = hashlib.sha256(), 0
 
-    def write(self, data: bytes) -> int:
-        self.sha.update(data)
-        self.size += len(data)
-        return len(data)
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *_args: object, **_kwargs: object) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        view = memoryview(data)
+        self.sha.update(view)
+        n = view.nbytes
+        self.size += n
+        return n
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
 
     def tell(self) -> int:
         return self.size

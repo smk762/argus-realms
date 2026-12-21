@@ -225,6 +225,22 @@ def test_a_listed_but_unpainted_style_is_refused_with_or_without_the_placeholder
         tr.check_arena(_arena(tmp_path / "arena", placeholder=placeholder, extra="unpainted"))
 
 
+def test_the_hasher_is_a_non_seekable_sink_and_matches_the_bytes_written():
+    payload = b"tile-bytes" * 100
+    sink = tr._Hasher()
+    assert sink.seekable() is False
+    with pytest.raises(Exception, match="seek|Unsupported"):
+        sink.seek(0)
+    assert sink.write(payload) == len(payload)
+    sink.writelines([b"abc", memoryview(b"de")])
+    assert sink.tell() == len(payload) + 5
+    digest = sink.sha.hexdigest()
+    again = tr._Hasher()
+    again.write(payload + b"abcde")
+    assert again.sha.hexdigest() == digest
+    assert again.size == sink.size
+
+
 def test_a_tile_set_tag_is_never_the_version(tmp_path):
     raw = tomllib.loads((tr.ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["version"]["raw-options"]
 
