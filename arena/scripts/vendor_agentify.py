@@ -11,12 +11,13 @@ static.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from argus_cortex.hashing import sha256_file
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "arena/vendor/agentify-website"
@@ -26,10 +27,6 @@ SKILL = "skills/agentify-website"
 # What the arena uses: the browser runtime, the network build (and the template and bridge page it reads), the licence.
 KEEP = ("runtime/", "scripts/build_network.mjs", "templates/network.hocon", "templates/bridge/")
 LEAVE_OUT = {"runtime/generated/agent-runner.bundle.js"}
-
-
-def _sha(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def _wanted(skill: Path) -> list[str]:
@@ -66,9 +63,9 @@ def sync(checkout: Path) -> None:
         dest = VENDOR / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(skill / rel, dest)
-        files[rel] = _sha(dest)
+        files[rel] = sha256_file(dest)
     shutil.copyfile(checkout / "LICENSE", VENDOR / "LICENSE")
-    files["LICENSE"] = _sha(VENDOR / "LICENSE")
+    files["LICENSE"] = sha256_file(VENDOR / "LICENSE")
     pin = {
         "repo": REPO,
         "path": SKILL,
@@ -88,7 +85,7 @@ def problems() -> list[str]:
         p = VENDOR / rel
         if not p.is_file():
             out.append(f"missing: {rel}")
-        elif _sha(p) != sha:
+        elif sha256_file(p) != sha:
             out.append(f"edited: {rel} (re-sync it, never edit the copy)")
     for p in VENDOR.rglob("*"):
         rel = p.relative_to(VENDOR).as_posix()
