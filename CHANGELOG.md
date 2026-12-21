@@ -7,6 +7,10 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 
 ## [Unreleased]
 
+### Changed
+
+- CI uses argus-ci v1.4.0 (suite rules, suite check, Pages deploy); `arena/scripts/vendor_agentify.py` hashes with `argus_cortex.hashing.sha256_file`.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
