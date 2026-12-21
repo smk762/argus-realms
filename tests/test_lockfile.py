@@ -154,4 +154,3 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
     recipe = "test:\n\t$(UV) run pytest\n"
     with pytest.raises(AssertionError, match="omits --no-sync"):
         _assert_every_run_is_no_sync(recipe)
-
