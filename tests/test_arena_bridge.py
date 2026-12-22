@@ -1,6 +1,7 @@
 """The browser arena's in-process API (arena/py/arena_bridge.py) under CPython. The Pyodide side is checked against
 this by arena/test/parity.test.mjs."""
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -167,9 +168,58 @@ def test_design_treats_a_localstorage_save_as_untrusted():
     assert "not a trust boundary" not in text
     assert "_SaveUnpickler" not in text
     bridge = (ROOT / "arena" / "py" / "arena_bridge.py").read_text()
-    assert "import pickle" not in bridge
-    assert "pickle." not in bridge
+    assert _unsafe_load_sites(bridge) == []
     assert "_SaveUnpickler" not in bridge
+
+
+# Modules whose loaders run code or build objects from bytes. A substring test misses `from pickle import loads`,
+# `import _pickle` or `__import__("pickle")`; the import machinery is what has to be checked.
+UNSAFE_LOADERS = {"pickle", "_pickle", "cPickle", "shelve", "marshal", "dill"}
+UNSAFE_ATTRS = {"Unpickler", "Pickler"}
+
+
+def _unsafe_load_sites(source: str) -> list[str]:
+    """Each place `source` imports an unsafe loader module, names one of its loaders, or imports one dynamically."""
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            hits += [f"import {a.name}" for a in node.names if a.name.split(".")[0] in UNSAFE_LOADERS]
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and node.module.split(".")[0] in UNSAFE_LOADERS:
+                hits.append(f"from {node.module} import ...")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in UNSAFE_ATTRS or (isinstance(node.value, ast.Name) and node.value.id in UNSAFE_LOADERS):
+                hits.append(f"{getattr(node.value, 'id', '?')}.{node.attr}")
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in {"__import__", "import_module"} and str(node.args[0].value).split(".")[0] in UNSAFE_LOADERS:
+                hits.append(f"{name}({node.args[0].value!r})")
+    return hits
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import pickle\n",
+        "import pickle as p\n",
+        "import _pickle\n",
+        "import cPickle as cp\n",
+        "from pickle import loads\nloads(b)\n",
+        "from marshal import loads\n",
+        "import shelve\n",
+        "import dill.loads\n",
+        "x = pickle.loads(b)\n",
+        "u = pickle.Unpickler(f)\n",
+        "m = __import__('pickle')\n",
+        "m = importlib.import_module('_pickle')\n",
+    ],
+)
+def test_pickle_guard_flags_every_import_form(source):
+    assert _unsafe_load_sites(source), source
+
+
+def test_pickle_guard_passes_json_only_code():
+    assert _unsafe_load_sites("import json\nx = json.loads(b)\n") == []
 
 
 def test_restore_validates_raw_envelope_before_payload_and_blocks_atlas_realms_gadgets(arena, monkeypatch):
