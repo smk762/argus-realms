@@ -136,3 +136,21 @@ def test_lock_check_rejects_a_second_unlocked_uv_sync():
     makefile = "install:\n\t$(UV) sync --locked --python 3.12\nextra:\n\t$(UV) sync --python 3.12\n"
     with pytest.raises(AssertionError):
         _assert_every_sync_is_locked(makefile, makefile=True)
+
+
+def _assert_every_run_is_no_sync(text: str) -> None:
+    pattern = r"\$\(UV\) run\b([^\n]*)"
+    found = list(re.finditer(pattern, text))
+    assert found, "Makefile has no $(UV) run commands"
+    for match in found:
+        assert "--no-sync" in match.group(1), f"recipe omits --no-sync: {match.group(0)}"
+
+
+def test_every_run_recipe_uses_no_sync():
+    _assert_every_run_is_no_sync((ROOT / "Makefile").read_text())
+
+
+def test_run_recipe_check_rejects_uv_run_without_no_sync():
+    recipe = "test:\n\t$(UV) run pytest\n"
+    with pytest.raises(AssertionError, match="omits --no-sync"):
+        _assert_every_run_is_no_sync(recipe)
