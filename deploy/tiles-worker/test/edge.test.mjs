@@ -9,9 +9,7 @@ test("a failed manifest read is not cached as no versions", async () => {
   let failed = 0;
   const down = { get: async () => { failed++; throw new Error("R2 is down"); } };
   for (let i = 0; i < 5; i++) {
-    const version = await publishedVersion(down, "outage", "coast-tolkien", 1_000);
-    assert.equal(version, null);
-    assert.equal(cacheUrl(`${tile}?v=abc`, version), cacheUrl(tile));
+    await assert.rejects(() => publishedVersion(down, "outage", "coast-tolkien", 1_000), /R2 is down/);
   }
   // The rejection is not held for the minute: each request reads the manifest again.
   assert.equal(failed, 5);
@@ -25,7 +23,7 @@ test("a failed manifest read is not cached as no versions", async () => {
 
   // Bad JSON is the same failure, and must not stick either.
   const bad = { get: async () => ({ json: async () => { throw new SyntaxError("bad json"); } }) };
-  assert.equal(await publishedVersion(bad, "badjson", "coast-tolkien", 1_000), null);
+  await assert.rejects(() => publishedVersion(bad, "badjson", "coast-tolkien", 1_000), SyntaxError);
   let after = 0;
   const healed = { get: async () => (after++, { json: async () => manifest }) };
   assert.equal(await publishedVersion(healed, "badjson", "coast-tolkien", 1_000), "abc");
