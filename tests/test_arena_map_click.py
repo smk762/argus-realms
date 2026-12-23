@@ -1,5 +1,6 @@
 """arena/src/app.js: a region switch builds a new map, which must still fold the phone sheet on click."""
 
+import re
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent / "arena" / "src" / "app.js"
@@ -15,7 +16,14 @@ def function_source(src: str, header: str) -> str:
     raise ValueError(f"unbalanced {header!r}")
 
 
+def _without_comments(js: str) -> str:
+    """`js` with its comments removed. Strings are matched first, so a `//` inside a URL stays."""
+    token = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/"""
+    return re.sub(token, lambda m: "" if m[0].startswith(("//", "/*")) else m[0], js, flags=re.S)
+
+
 def _wired_on_each_new_map(init: str, show: str) -> bool:
+    init, show = _without_comments(init), _without_comments(show)
     return 'map.on("click", foldPhoneOnMapClick)' in init and "await initMap()" in show
 
 
@@ -33,5 +41,10 @@ def test_one_wiring_point_is_not_enough():
     init_only = 'function initMap() {\n  map.on("click", foldPhoneOnMapClick);\n}'
     show_without_rebuild = "async function showRegion(id) {\n  wirePhone();\n}"
     assert not _wired_on_each_new_map(init_only, show_without_rebuild)
+    wired_init = 'function initMap() {\n  map.on("click", foldPhoneOnMapClick);\n}'
+    wired_show = "async function showRegion(id) {\n  await initMap();\n}"
+    assert _wired_on_each_new_map(wired_init, wired_show)
+    assert not _wired_on_each_new_map(wired_init.replace("  map.on", "  // map.on"), wired_show)
+    assert not _wired_on_each_new_map(wired_init, wired_show.replace("await initMap();", "/* await initMap() */"))
     src = Path(__file__).read_text()
     assert "foldPhoneOnMapClick" + '" in init or' not in src

@@ -430,9 +430,11 @@ def _slice_between(src: str, start_at: str, end_at: str) -> str:
 def _assert_parses(js: str) -> None:
     """The extracted text is a complete function, not a slice that happens to contain the looked-for line."""
     if NODE is None:
-        return
+        pytest.skip("needs node")
+    assert js.lstrip().startswith(("function ", "async function ")), js[:80]
+    # Parsed as one parenthesised expression: a run of statements or two functions is a syntax error.
     parsed = subprocess.run(
-        [NODE, "-e", "new Function(" + json.dumps(js) + ")"],
+        [NODE, "-e", "new (require('node:vm').Script)(" + json.dumps("(" + js + "\n)") + ")"],
         capture_output=True,
         text=True,
     )
@@ -450,12 +452,11 @@ def test_function_source_skips_braces_in_strings_comments_templates_regex_and_si
     assert function_source(_BRACE_SAMPLE, "function overrun() {") == overrun
     assert cut.rstrip().endswith("}") and overrun.rstrip().endswith("}")
     assert "return s;" in cut and "function neighbour" not in overrun
-    _assert_parses(cut)
-    _assert_parses(overrun)
 
     # The functions these tests execute are taken from site/app.js; the slice must end on their real close
     # (templates like `/{z}/{x}/{y}`, nested `${...}`, and regexes must not move it) and parse.
     src = APP.read_text()
+    slices = [cut, overrun]
     for header, nxt in (
         ("function clearNames() {", "function showNames"),
         ("function externalize(root) {", "externalize(document)"),
@@ -468,4 +469,15 @@ def test_function_source_skips_braces_in_strings_comments_templates_regex_and_si
         assert got.rstrip().endswith("}"), header
         rest = src[src.index(got) + len(got) :].lstrip()
         assert rest.startswith(nxt), (header, rest[:80])
-        _assert_parses(got)
+        slices.append(got)
+    # Last, so a machine without node still runs every assertion above before the test reports a skip.
+    for js in slices:
+        _assert_parses(js)
+
+
+@pytest.mark.parametrize("js", ["x = 1;", "a(); b();", "function a() {}\nfunction b() {}"])
+def test_the_parse_check_rejects_what_is_not_one_function(js):
+    if NODE is None:
+        pytest.skip("needs node")
+    with pytest.raises(AssertionError):
+        _assert_parses(js)

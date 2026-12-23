@@ -102,6 +102,16 @@ def test_pep508_requirement_strings_count_as_distribution_names():
     }
 
 
+@pytest.mark.parametrize("spec", ["pkg@https://example.com/p.whl", "pkg(>=1.0)", "pkg\t>=1.0", "pkg,"])
+def test_a_requirement_name_ends_at_any_separator(spec):
+    assert uv_lock.dependency_names([spec]) == {"pkg"}
+
+
+def test_a_dependency_group_entry_is_a_direct_dependency():
+    lock = {"package": [{"name": "demo", "dev-dependencies": {"dev": [{"name": "pytest"}]}}]}
+    assert uv_lock.direct_dependency_names(lock, "demo") == {"pytest"}
+
+
 def _sync_args_are_locked(args: str) -> bool:
     return "--locked" in args or "--frozen" in args
 
@@ -109,8 +119,7 @@ def _sync_args_are_locked(args: str) -> bool:
 def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: str = "") -> None:
     pattern = r"\$\(UV\) sync\b([^\n]*)" if makefile else r"uv sync\b([^\n]*)"
     found = list(re.finditer(pattern, text))
-    if makefile:
-        assert found, "Makefile has no uv sync"
+    assert found, f"{label or ('Makefile' if makefile else 'text')} has no uv sync"
     for match in found:
         assert _sync_args_are_locked(match.group(1)), label or match.group(0)
 
@@ -136,6 +145,12 @@ def test_lock_check_rejects_a_second_unlocked_uv_sync():
     makefile = "install:\n\t$(UV) sync --locked --python 3.12\nextra:\n\t$(UV) sync --python 3.12\n"
     with pytest.raises(AssertionError):
         _assert_every_sync_is_locked(makefile, makefile=True)
+
+
+@pytest.mark.parametrize("makefile", [False, True])
+def test_lock_check_rejects_text_with_no_uv_sync(makefile):
+    with pytest.raises(AssertionError, match="has no uv sync"):
+        _assert_every_sync_is_locked("run: make test\n", makefile=makefile)
 
 
 def _assert_every_run_is_no_sync(text: str) -> None:

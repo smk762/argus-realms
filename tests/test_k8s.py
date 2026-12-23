@@ -280,8 +280,9 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
             problems += [
                 f"{name}: peer {peer} is not a db client" for peer in rule.get("from") or [] if peer not in DB_PEERS
             ]
-    if DB_PEERS[0] not in sources:
-        problems.append("no policy lets the db clients reach Postgres")
+    for peer, who in zip(DB_PEERS, ("the db clients", "its own instances", "the operator"), strict=True):
+        if peer not in sources:
+            problems.append(f"no policy lets {who} reach Postgres")
     return problems
 
 
@@ -304,6 +305,14 @@ def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
     # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
     untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
     assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
+
+
+@pytest.mark.parametrize(("lost", "who"), [(1, "its own instances"), (2, "the operator")])
+def test_the_postgres_check_wants_every_expected_peer(lost, who):
+    policies = copy.deepcopy(by_name(of("NetworkPolicy")))
+    for rule in policies["realms-db-ingress"]["ingress"]:
+        rule["from"] = [peer for peer in rule["from"] if peer != DB_PEERS[lost]]
+    assert f"no policy lets {who} reach Postgres" in db_ingress_problems(policies)
 
 
 def test_a_policy_with_no_pod_selector_is_reported_instead_of_raising():
@@ -589,20 +598,52 @@ def _public_cidrs(policy: dict) -> list[str]:
     out = []
     for rule in policy.get("egress") or []:
         if not rule.get("to"):
-            out.append("0.0.0.0/0")
+            out += ["0.0.0.0/0", "::/0"]
         out += [peer["ipBlock"]["cidr"] for peer in rule.get("to") or [] if peer.get("ipBlock")]
     return out
 
 
 @pytest.mark.parametrize("rule", [{}, {"to": []}, {"to": None}, {"ports": [{"port": 443}]}])
 def test_an_egress_rule_without_a_destination_counts_as_public(rule):
-    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0"]
+    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0", "::/0"]
     in_cluster = {"to": [{"podSelector": {}}]}
     assert _public_cidrs({"egress": [in_cluster]}) == []
-    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
+    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0", "::/0"]
     # No Egress type: Kubernetes leaves egress unrestricted, even when the spec has no egress rules.
     assert _public_cidrs({"policyTypes": ["Ingress"]}) == ["0.0.0.0/0", "::/0"]
     assert _public_cidrs({}) == ["0.0.0.0/0", "::/0"]
+
+
+def _credential_sources(spec: dict) -> list[str]:
+    """Every way a pod spec could be handed a password: the variable itself, anything from a Secret or a whole
+    Secret or ConfigMap, and a mounted Secret, in any container."""
+    found = []
+    for c in [*(spec.get("initContainers") or []), *spec["containers"]]:
+        for item in c.get("env") or []:
+            if item["name"] == "PGPASSWORD" or "secretKeyRef" in (item.get("valueFrom") or {}):
+                found.append(f"{c['name']}: env {item['name']}")
+        if c.get("envFrom"):
+            found.append(f"{c['name']}: envFrom")
+    for v in spec.get("volumes") or []:
+        sources = (v.get("projected") or {}).get("sources") or []
+        if "secret" in v or "csi" in v or any("secret" in s for s in sources):
+            found.append(f"volume {v['name']}")
+    return found
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"containers": [{"name": "c", "envFrom": [{"secretRef": {"name": "s"}}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "P", "valueFrom": {"secretKeyRef": {"name": "s"}}}]}]},
+        {"containers": [{"name": "c"}, {"name": "d", "env": [{"name": "PGPASSWORD", "value": "x"}]}]},
+        {"containers": [{"name": "c"}], "initContainers": [{"name": "i", "envFrom": [{"secretRef": {"name": "s"}}]}]},
+        {"containers": [{"name": "c"}], "volumes": [{"name": "v", "secret": {"secretName": "s"}}]},
+        {"containers": [{"name": "c"}], "volumes": [{"name": "v", "projected": {"sources": [{"secret": {}}]}}]},
+    ],
+)
+def test_the_proxy_check_sees_every_way_to_pass_a_password(spec):
+    assert _credential_sources(spec)
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
@@ -614,8 +655,7 @@ def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
     assert any(proxy_peer in rule.get("to", []) for rule in tick["egress"])
     assert _public_cidrs(policies["realms-beacon-proxy-egress"]) == ["0.0.0.0/0"]
     proxy = dict(pod_specs())["realms-beacon-proxy"]
-    env = proxy["spec"]["containers"][0].get("env") or []
-    assert not any(item["name"] == "PGPASSWORD" for item in env)
+    assert _credential_sources(proxy["spec"]) == []
     assert "realms.dragonhound.dev/db-client" not in proxy["metadata"]["labels"]
     for name, tmpl in pod_specs():
         if not name.startswith("realms-tick-"):

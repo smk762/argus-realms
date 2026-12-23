@@ -12,10 +12,12 @@ import math
 from fractions import Fraction
 
 import h3
+import pytest
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from atlas_realms.rules.classes import CLASSES
+from atlas_realms.rules.combat import Outcome
 from atlas_realms.rules.tunables import DEFAULT, Tunables
 from atlas_realms.tick.engine import MODES, SERVICES, TickOutput, garrison_max, over_price, run_tick
 from atlas_realms.tick.world import Contract, Hex, Order, Unit, User, World
@@ -340,9 +342,38 @@ def check_tick(before: World, out: TickOutput, t: Tunables, orders: list[Order] 
             working[c.bot] = working.get(c.bot, 0) + 1
     assert all(n == 1 for n in working.values()), "a bot is on two jobs at once"
 
-    # Battles are logged with a result that matches the world.
+    # Battles are logged between two players, with a result that adds up and a loser who is down.
     for b in out.battles:
         assert b.hex in w.hexes and b.attacker_unit in w.units and b.shield_absorbed >= 0
+        r = b.result
+        assert r.seed == b.seed.hex()
+        assert b.defender_user != w.units[b.attacker_unit].user_id
+        assert 0 <= r.attacker_hp_after <= r.attacker.hp and 0 <= r.defender_hp_after <= r.defender.hp
+        assert (r.outcome is Outcome.ATTACKER_WON) == (r.defender_hp_after == 0)
+        assert (r.outcome is Outcome.DEFENDER_WON) == (r.attacker_hp_after == 0)
+        loser = {Outcome.ATTACKER_WON: b.defender_unit, Outcome.DEFENDER_WON: b.attacker_unit}.get(r.outcome)
+        if loser is not None and t.respawn_timeout:  # with no timeout it is back on the map the same tick
+            assert not w.units[loser].on_map, f"unit {loser} lost a battle and is still standing"
+
+
+def test_the_tick_check_refuses_a_battle_log_that_does_not_match():
+    near = sorted(h3.grid_ring(CENTRE, 1))[0]
+    world = World(
+        tick=0,
+        hexes={c: Hex(h3=c, zone="land") for c in (CENTRE, near)},
+        units={
+            1: Unit(id=1, user_id=1, hex=CENTRE, hp=100, path=[near], progress=40.0),
+            2: Unit(id=2, user_id=2, hex=near, hp=1),
+        },
+        users={1: User(id=1), 2: User(id=2)},
+    )
+    out = run_tick(world, [], b"property-secret", DEFAULT)
+    check_tick(world, out, DEFAULT)
+    (battle,) = out.battles
+    other = Outcome.BOTH_WOUNDED if battle.result.outcome is not Outcome.BOTH_WOUNDED else Outcome.ATTACKER_WON
+    battle.result = battle.result.model_copy(update={"outcome": other})
+    with pytest.raises(AssertionError):
+        check_tick(world, out, DEFAULT)
 
 
 # fmt: off

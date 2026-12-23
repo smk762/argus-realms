@@ -12,6 +12,7 @@
 }
 
 html, body { margin: 0; height: 100%; background: var(--bg); }
+[hidden] { display: none !important; } /* many elements set `display`, which would otherwise beat `hidden` */
 #map { position: absolute; inset: 0; }
 
 /* The HUD: a title chip by the zoom buttons, a tabbed sidebar, and a footer bar. */

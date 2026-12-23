@@ -1,5 +1,6 @@
 """The R2 area manifest (atlas_realms.remote): what the Atlas page reads for an area served by the tile Worker."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -164,14 +165,21 @@ def test_rclone_times_out_and_cannot_wait_on_a_prompt(monkeypatch):
 
 def _markdown_section(text, heading):
     """Text from a heading line up to, but not including, the next heading of the same or higher level."""
-    start = text.index("\n" + heading) + 1
-    after = text[start + len(heading) :]
-    end = len(after)
-    for marker in ("\n## ", "\n# "):
-        found = after.find(marker)
-        if 0 <= found < end:
-            end = found
-    return text[start : start + len(heading) + end]
+    # A heading given with its trailing space ("## 9. ") is a prefix; any other must be the whole line.
+    whole = "" if heading.endswith(" ") else r"(?=\n|\Z)"
+    found = re.search(rf"^{re.escape(heading)}{whole}", text, re.M)
+    if found is None:
+        raise ValueError(f"no heading {heading!r}")
+    level = len(heading) - len(heading.lstrip("#"))
+    after = text[found.end() :]
+    following = re.search(rf"\n#{{1,{level}}} ", after)
+    return found[0] + after[: following.start() if following else len(after)]
+
+
+def test_a_markdown_section_keeps_its_subsections_and_matches_a_whole_heading():
+    text = "intro\n# Title\na\n## Foobar\nb\n## Foo\nc\n### Deep\nd\n# Next\ne\n"
+    assert _markdown_section(text, "# Title") == "# Title\na\n## Foobar\nb\n## Foo\nc\n### Deep\nd"
+    assert _markdown_section(text, "## Foo") == "## Foo\nc\n### Deep\nd"
 
 
 def test_the_deploy_docs_record_the_version_query():
