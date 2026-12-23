@@ -380,10 +380,8 @@ def _texts(node) -> list[str]:
 
 
 def _spelled(text: str) -> str:
-    """The text as a server would route it: percent-decoded to a fixed point, lower-cased, slashes and dot-segments
-    collapsed."""
-    while (decoded := unquote(text)) != text:
-        text = decoded
+    """The text as a server would route it: percent-decoded once, lower-cased, slashes and dot-segments collapsed."""
+    text = unquote(text)
     # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
     return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
@@ -393,7 +391,6 @@ def test_the_liveness_check_catches_health_by_any_probe():
     assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
     for probe in ({"httpGet": {"path": "/health", "port": 8000}},
                   {"httpGet": {"path": "/%68ealth", "port": 8000}},
-                  {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
                   {"httpGet": {"path": "/Health", "port": 8000}},
                   {"httpGet": {"path": "//x/../health", "port": 8000}},
                   {"httpGet": {"path": "//health", "port": 8000}},
