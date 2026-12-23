@@ -169,6 +169,9 @@ def unpack(archive: Path, record: dict, tiles: Path) -> None:
 
 def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     record = json.loads(lock.read_text())
+    asset = record["asset"]
+    if asset in ("", ".", "..") or Path(asset).name != asset:  # it names a file in the cache, and nothing outside it
+        sys.exit(f"{lock.name}: asset {asset!r} is not a plain file name")
     missing = sorted(set(areas) - set(record["areas"]))
     if missing:
         sys.exit(f"{lock.name} has no tiles for: {', '.join(missing)}")

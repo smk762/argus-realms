@@ -117,7 +117,10 @@ jobs:
           status=0
           make arena-bombadil 2>&1 | tee bombadil.log || status=$?
           violated="$(sed -n 's/ was violated:$//p' bombadil.log | paste -sd ' ')"
-          [ -z "$violated" ] || { echo "::warning title=Arena property violated::$violated"; exit 0; }
+          [ -z "$violated" ] || echo "::warning title=Arena property violated::$violated"
+          # Only a violation is soft. Bombadil exits 2 for one and 1 for a stall; make reports either as its own
+          # status 2, so the run's status is read from make's message. A crash after a violation still fails.
+          if [ -n "$violated" ] && grep -Eq 'arena-bombadil\] Error 2$' bombadil.log; then exit 0; fi
           exit "$status"
 
   # Schema and tick tests against Postgres 16 + PostGIS + h3-pg, built from db/Dockerfile.

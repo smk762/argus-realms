@@ -91,7 +91,7 @@ def denylist_terms() -> list[str]:
     """The private names: ``OPSEC_DENYLIST`` plus the untracked :data:`DENYLIST_FILE`, comma- or newline-separated."""
     raw = os.environ.get("OPSEC_DENYLIST", "")
     if DENYLIST_FILE.is_file():
-        raw += "\n" + DENYLIST_FILE.read_text()
+        raw += "\n" + DENYLIST_FILE.read_text(encoding="utf-8")
     return [t.strip() for t in re.split(r"[,\n]", raw) if t.strip()]
 
 
@@ -246,7 +246,7 @@ def load_record(vendor: Path = VENDOR) -> dict:
     record_path = vendor / "sync.json"
     if not record_path.is_file():
         raise DocsError(f"{record_path} not found: import the argus-atlas docs (scripts/atlas_docs.py import)")
-    record = json.loads(record_path.read_text())
+    record = json.loads(record_path.read_text(encoding="utf-8"))
     commit = record["atlas"]["commit"]
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise DocsError(f"sync.json: {commit!r} is not a full commit sha")
@@ -266,7 +266,11 @@ def load_record(vendor: Path = VENDOR) -> dict:
         path = vendor / entry["as"]
         if not path.is_file() or sha256_hex(path.read_bytes()) != entry["sha256"]:
             raise DocsError(f"docs/atlas/{entry['as']} differs from its record: re-import instead of editing it")
-        text = path.read_text() if path.suffix == ".md" else image_text(path.read_bytes())
+        # The bytes just hashed, decoded the same way on every machine: the gate must read what was verified.
+        try:
+            text = path.read_bytes().decode("utf-8") if path.suffix == ".md" else image_text(path.read_bytes())
+        except UnicodeDecodeError as e:
+            raise DocsError(f"docs/atlas/{entry['as']} is not UTF-8: {e}") from e
         if found := opsec_findings(text):
             raise DocsError(f"docs/atlas/{entry['as']} fails the opsec gate: {found}")
     missing = [d.path for d in DOCS if d.path not in record["files"]]
@@ -350,7 +354,7 @@ def render(record: dict, vendor: Path = VENDOR) -> Rendered:
     assigned: dict[tuple[str, str], str] = {}  # (doc id, GitHub's in-doc anchor) -> the id on this page
     parsed: list[tuple[Doc, list, list[tuple[str, str]], bool]] = []
     for doc in DOCS:
-        text = (vendor / record["files"][doc.path]["as"]).read_text()
+        text = (vendor / record["files"][doc.path]["as"]).read_text(encoding="utf-8")
         tokens = md.parse(BADGES.sub("", LEAD_HTML.sub("", text)))
         heads: list[tuple[str, str]] = []
         seen: dict[str, int] = {}
