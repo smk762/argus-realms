@@ -20,6 +20,7 @@ local directory in tests).
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -115,6 +116,8 @@ def merge_labels(collections: list[dict]) -> dict:
             try:
                 lon, lat = float(coords[0]), float(coords[1])
             except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(lon) and math.isfinite(lat)):
                 continue
             props = f.get("properties") or {}
             if not isinstance(props, dict):

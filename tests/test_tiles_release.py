@@ -331,3 +331,20 @@ def test_an_asset_name_cannot_leave_the_cache(tmp_path, monkeypatch, asset):
     monkeypatch.setattr(tr.urllib.request, "urlopen", lambda *a, **k: pytest.fail("downloaded"))
     with pytest.raises(SystemExit, match="not a plain file name"):
         tr.fetch(AREAS, tmp_path / "restored", lock, archive.parent)
+
+
+def test_mark_rollback_restores_preexisting_markers_and_unlinks_new_ones(tmp_path):
+    tiles = tmp_path / "tiles"
+    for name in ("a", "b", "c"):
+        (tiles / name).mkdir(parents=True)
+    existing = tiles / "a" / ".fetched"
+    existing.write_text("old-tag\n")
+    # Making the third area's marker a directory triggers a real OSError partway through _mark.
+    (tiles / "c" / ".fetched").mkdir()
+
+    with pytest.raises(OSError):
+        tr._mark({"tag": "new-tag", "areas": ["a", "b", "c"]}, tiles)
+
+    assert existing.read_text() == "old-tag\n"
+    assert not (tiles / "b" / ".fetched").exists()
+    assert (tiles / "c" / ".fetched").is_dir()

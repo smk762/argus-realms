@@ -207,3 +207,15 @@ def test_labels_merge_keeps_a_name_that_is_a_list_or_an_object_once():
     names = [["Aoraki", "Mount Cook"], {"en": "Mount Cook", "mi": "Aoraki"}]
     merged = merge_labels([{"features": [feature(n) for n in [*names, *names, "Bay"]]}])
     assert [f["properties"]["name"] for f in merged["features"]] == [*names, "Bay"]
+
+
+def test_labels_merge_skips_non_finite_coordinates():
+    bad = [
+        {"properties": {"name": "NaN"}, "geometry": {"type": "Point", "coordinates": [float("nan"), 1.0]}},
+        {"properties": {"name": "NaN"}, "geometry": {"type": "Point", "coordinates": ["NaN", 1.0]}},
+        {"properties": {"name": "Inf"}, "geometry": {"type": "Point", "coordinates": [float("inf"), 1.0]}},
+        {"properties": {"name": "NegInf"}, "geometry": {"type": "Point", "coordinates": [1.0, float("-inf")]}},
+    ]
+    good = {"properties": {"name": "Wellington"}, "geometry": {"type": "Point", "coordinates": [174.777, -41.289]}}
+    merged = merge_labels([{"features": [*bad, good]}])
+    assert [f["properties"]["name"] for f in merged["features"]] == ["Wellington"]

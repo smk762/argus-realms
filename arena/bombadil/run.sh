@@ -32,8 +32,15 @@ port="${PORT:-4173}"
 url="http://127.0.0.1:$port/"
 node scripts/serve.mjs dist "$port" >"$tmp/server.log" 2>&1 &
 server=$!
-for _ in $(seq 1 50); do curl -sf -o /dev/null "$url" && break; sleep 0.1; done
-kill -0 "$server" 2>/dev/null || { cat "$tmp/server.log" >&2; exit 2; }
+ready=0
+for _ in $(seq 1 50); do
+  if curl -sf -o /dev/null "$url"; then ready=1; break; fi
+  sleep 0.1
+done
+if [[ "$ready" -ne 1 ]] || ! kill -0 "$server" 2>/dev/null; then
+  cat "$tmp/server.log" >&2
+  exit 2
+fi
 
 CHROME="$tmp/chromium" "$bombadil" browser test --headless --no-sandbox --instrument-javascript "" --exit-on-violation \
   --time-limit "${TIME_LIMIT:-3m}" --output-path bombadil/out --output-path-overwrite "$url" bombadil/spec.ts
