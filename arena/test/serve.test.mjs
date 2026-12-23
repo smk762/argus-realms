@@ -57,16 +57,10 @@ test("a listening or stuck child fails the _headers wait and is killed instead o
     const safety = setTimeout(() => child.kill(), ms + 2000);
     const started = Date.now();
     try {
-      // Same shape as the _headers test: the failure path kills in finally, so a listening child cannot outlive the wait.
-      await assert.rejects(async () => {
-        try {
-          await headersExit(child, ms);
-        } finally {
-          child.kill();
-        }
-      }, why);
+      // headersExit itself must kill a stuck or listening child on failure, even without a caller finally.
+      await assert.rejects(() => headersExit(child, ms), why);
       assert.ok(Date.now() - started < ms + 1500, "wait was not bounded");
-      assert.ok(child.killed, "child was not killed");
+      assert.ok(child.killed, "child was not killed by headersExit");
     } finally {
       clearTimeout(safety);
       child.kill();
