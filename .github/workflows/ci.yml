@@ -164,39 +164,45 @@ jobs:
       GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
       GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Check out pin trust roots from base branch
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.base_ref }}
+          ref: refs/heads/${{ github.base_ref }}
           path: .bolt-base
           sparse-checkout: .bolt
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Stage base pin trust roots
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bolt-trust"
+          cp .bolt-base/.bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
+          cp .bolt-base/.bolt/policy "$RUNNER_TEMP/bolt-trust/policy"
+          cp .bolt-base/.bolt/pins.lock "$RUNNER_TEMP/bolt-trust/pins.lock"
+          rm -rf .bolt-base
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stage pin trust roots
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bolt-trust"
+          cp .bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
+          cp .bolt/policy "$RUNNER_TEMP/bolt-trust/policy"
+          cp .bolt/pins.lock "$RUNNER_TEMP/bolt-trust/pins.lock"
       - name: Install git-bolt
         run: |
           curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/git-bolt"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Load pin trust roots
-        env:
-          EVENT_NAME: ${{ github.event_name }}
+      - name: Verify action pins
         run: |
-          mkdir -p "$RUNNER_TEMP/bolt-trust"
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            cp .bolt-base/.bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
-            cp .bolt-base/.bolt/policy .bolt/policy
-            cp .bolt-base/.bolt/pins.lock .bolt/pins.lock
-            rm -rf .bolt-base
-          else
-            cp .bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
-          fi
           git config --global gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
-      - run: git bolt verify pins
+          git bolt verify pins \
+            --policy "$RUNNER_TEMP/bolt-trust/policy" \
+            --lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"
 
   # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the
   # images built here and pinned by image id, CloudNativePG pinned by version and manifest sha256. The smoke test

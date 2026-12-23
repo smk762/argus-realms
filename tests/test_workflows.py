@@ -93,25 +93,51 @@ def test_the_post_deploy_check_fails_when_there_is_no_tile_to_check(tmp_path, fi
 
 
 def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
-    """A PR must not approve its own action digests or signer keys by editing `.bolt/` in the PR head."""
+    """A PR must not approve its own action digests or signer keys, nor hijack the base checkout via a symlink."""
     steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
     base_checkouts = [
-        s
-        for s in steps
+        (idx, s)
+        for idx, s in enumerate(steps)
         if s.get("if") == "github.event_name == 'pull_request'"
-        and (s.get("with") or {}).get("ref") == "${{ github.base_ref }}"
+        and (s.get("with") or {}).get("ref") == "refs/heads/${{ github.base_ref }}"
         and (s.get("with") or {}).get("sparse-checkout") == ".bolt"
     ]
-    assert len(base_checkouts) == 1, "pins job must check out .bolt from github.base_ref on pull_request"
-    assert PINNED.match(base_checkouts[0]["uses"])
-    base_path = base_checkouts[0]["with"]["path"]
+    assert len(base_checkouts) == 1, (
+        "pins job must check out .bolt from refs/heads/${{ github.base_ref }} on pull_request"
+    )
+    base_idx, base_checkout = base_checkouts[0]
+    assert PINNED.match(base_checkout["uses"])
+    base_path = base_checkout["with"]["path"]
 
-    load_step = next((s for s in steps if "allowedSignersFile" in (s.get("run") or "")), None)
-    assert load_step is not None
-    run = load_step["run"]
-    assert "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers" not in run
+    pr_checkouts = [
+        idx for idx, s in enumerate(steps) if idx != base_idx and (s.get("uses") or "").startswith("actions/checkout@")
+    ]
+    assert len(pr_checkouts) == 1
+    pr_idx = pr_checkouts[0]
+    assert base_idx < pr_idx, "base trust roots must be checked out before the PR tree to prevent symlink clobbering"
+
+    stage_steps = [
+        (idx, s)
+        for idx, s in enumerate(steps)
+        if s.get("if") == "github.event_name == 'pull_request'" and f"{base_path}/.bolt/" in (s.get("run") or "")
+    ]
+    assert len(stage_steps) == 1
+    stage_idx, stage_step = stage_steps[0]
+    assert base_idx < stage_idx < pr_idx, (
+        "base trust roots must be staged into RUNNER_TEMP and cleaned before PR checkout"
+    )
+    stage_run = stage_step["run"]
     for root_file in ("argus-ci-release-signers", "policy", "pins.lock"):
-        assert f"{base_path}/.bolt/{root_file}" in run, f"missing base-branch trust root copy for {root_file}"
+        assert f'cp {base_path}/.bolt/{root_file} "$RUNNER_TEMP/bolt-trust/{root_file}"' in stage_run
+    assert f"rm -rf {base_path}" in stage_run
+
+    verify_step = next((s for s in steps if "git bolt verify pins" in (s.get("run") or "")), None)
+    assert verify_step is not None
+    verify_run = verify_step["run"]
+    assert "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers" not in verify_run
+    assert 'gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"' in verify_run
+    assert '--policy "$RUNNER_TEMP/bolt-trust/policy"' in verify_run
+    assert '--lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"' in verify_run
 
     codeowners = (WORKFLOWS.parent / "CODEOWNERS").read_text()
     assert any(line.strip().startswith("/.bolt/") for line in codeowners.splitlines())
