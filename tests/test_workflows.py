@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -92,6 +93,38 @@ def test_the_post_deploy_check_fails_when_there_is_no_tile_to_check(tmp_path, fi
         ]
 
 
+def _assert_verify_step_uses_only_staged_trust_roots(verify_run: str) -> None:
+    """Reject any workspace .bolt path reference and require the exact staged verify commands."""
+    assert not re.search(r"""(?:^|[\s"'=/\\:])\.bolt(?:/|[\s"']|$)""", verify_run, re.MULTILINE), (
+        f"verify step must not reference .bolt in the workspace:\n{verify_run}"
+    )
+    assert 'gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"' in verify_run
+    assert '--policy "$RUNNER_TEMP/bolt-trust/policy"' in verify_run
+    assert '--lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"' in verify_run
+
+    joined = re.sub(r"\\\r?\n", " ", verify_run)
+    commands = [shlex.split(line) for line in joined.splitlines() if line.strip()]
+    assert commands == [
+        [
+            "git",
+            "config",
+            "--global",
+            "gpg.ssh.allowedSignersFile",
+            "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers",
+        ],
+        [
+            "git",
+            "bolt",
+            "verify",
+            "pins",
+            "--policy",
+            "$RUNNER_TEMP/bolt-trust/policy",
+            "--lockfile",
+            "$RUNNER_TEMP/bolt-trust/pins.lock",
+        ],
+    ], f"unexpected commands or flags in verify step:\n{verify_run}"
+
+
 def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
     """A PR must not approve its own action digests or signer keys, nor hijack the base checkout via a symlink."""
     steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
@@ -133,11 +166,52 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
 
     verify_step = next((s for s in steps if "git bolt verify pins" in (s.get("run") or "")), None)
     assert verify_step is not None
-    verify_run = verify_step["run"]
-    assert "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers" not in verify_run
-    assert 'gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"' in verify_run
-    assert '--policy "$RUNNER_TEMP/bolt-trust/policy"' in verify_run
-    assert '--lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"' in verify_run
+    _assert_verify_step_uses_only_staged_trust_roots(verify_step["run"])
 
     codeowners = (WORKFLOWS.parent / "CODEOWNERS").read_text()
     assert any(line.strip().startswith("/.bolt/") for line in codeowners.splitlines())
+
+
+_VALID_VERIFY_RUN = (
+    'git config --global gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"\n'
+    "git bolt verify pins \\\n"
+    '  --policy "$RUNNER_TEMP/bolt-trust/policy" \\\n'
+    '  --lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"\n'
+)
+_TRUST_ROOT_FILES = ("argus-ci-release-signers", "policy", "pins.lock")
+_WORKSPACE_BOLT_PREFIXES = (
+    "$GITHUB_WORKSPACE/.bolt/",
+    "${GITHUB_WORKSPACE}/.bolt/",
+    "./.bolt/",
+    ".bolt/",
+    "$PWD/.bolt/",
+)
+
+
+@pytest.mark.parametrize(
+    "bad_run",
+    [
+        *(
+            _VALID_VERIFY_RUN.replace(f"$RUNNER_TEMP/bolt-trust/{root_file}", f"{prefix}{root_file}")
+            for root_file in _TRUST_ROOT_FILES
+            for prefix in _WORKSPACE_BOLT_PREFIXES
+        ),
+        *(
+            _VALID_VERIFY_RUN.rstrip() + f' {flag} "{prefix}{root_file}"\n'
+            for flag, root_file in (("--policy", "policy"), ("--lockfile", "pins.lock"))
+            for prefix in _WORKSPACE_BOLT_PREFIXES
+        ),
+        _VALID_VERIFY_RUN.replace('"$RUNNER_TEMP/bolt-trust/policy"', "'$RUNNER_TEMP/bolt-trust/policy'"),
+        _VALID_VERIFY_RUN.rstrip() + " --allow-unpinned\n",
+        _VALID_VERIFY_RUN + "git config --global gpg.ssh.allowedSignersFile /tmp/other\n",
+        "cd .bolt && git bolt verify pins --policy policy --lockfile pins.lock\n",
+    ],
+)
+def test_pins_verify_check_rejects_workspace_trust_roots_and_extra_flags(bad_run):
+    """The verify-step guard must reject every workspace .bolt path form, trust-root file, and flag override."""
+    with pytest.raises(AssertionError):
+        _assert_verify_step_uses_only_staged_trust_roots(bad_run)
+
+
+def test_pins_verify_check_accepts_staged_verify_run():
+    _assert_verify_step_uses_only_staged_trust_roots(_VALID_VERIFY_RUN)
