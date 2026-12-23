@@ -42,12 +42,16 @@ def test_solo_session_flow(client):
     assert client.post(f"/api/solo/{sid}/control", json={"paused": True}).json()["paused"] is True
 
 
-def test_a_session_id_is_an_unguessable_bearer_key(client):
+def test_a_session_id_is_an_unguessable_bearer_key(client, monkeypatch):
     """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits."""
     import base64
+    import secrets
 
+    # Length and uniqueness can't show randomness (a padded counter passes both), so check the source too.
+    issued, real = [], secrets.token_urlsafe
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda n: issued.append(real(n)) or issued[-1])
     sids = {client.post("/api/solo", json={}).json()["id"] for _ in range(2)}
-    assert len(sids) == 2
+    assert len(sids) == 2 and sids == set(issued)
     for sid in sids:
         assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) * 8 >= 128
     assert client.get("/api/solo/" + "A" * 22 + "/state").status_code == 404

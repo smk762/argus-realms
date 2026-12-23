@@ -9,6 +9,7 @@ import re
 import signal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from atlas_realms.api import create_app
@@ -63,64 +64,50 @@ def _style_rules(css: str):
         i = end + 1
 
 
-def _split_selectors(selector: str) -> list[str]:
-    parts, buf, depth = [], [], 0
+def _top_level(selector: str) -> list[bool]:
+    """For each character, whether it sits outside every (), [] and quoted string."""
+    out, depth, quote, escaped = [], 0, "", False
     for ch in selector:
-        if ch == "(":
+        out.append(not quote and not escaped and depth == 0 and ch not in "([\"'")
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "([":
             depth += 1
-        elif ch == ")":
+        elif ch in ")]":
             depth -= 1
-        if ch == "," and depth == 0:
-            parts.append("".join(buf).strip())
-            buf = []
-        else:
-            buf.append(ch)
-    if buf:
-        parts.append("".join(buf).strip())
+    return out
+
+
+def _split_selectors(selector: str) -> list[str]:
+    parts, start = [], 0
+    for i, top in enumerate(_top_level(selector)):
+        if top and selector[i] == ",":
+            parts.append(selector[start:i].strip())
+            start = i + 1
+    parts.append(selector[start:].strip())
     return [p for p in parts if p]
 
 
 def _compounds(selector: str) -> list[tuple[str, str]]:
     tokens: list[tuple[str, str]] = []
     buf: list[str] = []
-    depth = 0
     combinator = ""
-    i, n = 0, len(selector)
-    while i < n:
-        ch = selector[i]
-        if ch == "(":
-            depth += 1
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == ")":
-            depth -= 1
-            buf.append(ch)
-            i += 1
-            continue
-        if depth == 0 and ch in ">+~":
+    for ch, top in zip(selector, _top_level(selector), strict=True):
+        if top and (ch.isspace() or ch in ">+~"):
             compound = "".join(buf).strip()
             if compound:
                 tokens.append((combinator, compound))
-                buf = []
-            combinator = ch
-            i += 1
-            continue
-        if depth == 0 and ch.isspace():
-            compound = "".join(buf).strip()
-            if compound:
-                tokens.append((combinator, compound))
-                buf = []
-                combinator = " "
-            i += 1
-            while i < n and selector[i].isspace():
-                i += 1
-            if i < n and selector[i] in ">+~":
-                combinator = selector[i]
-                i += 1
+                buf, combinator = [], " "
+            if ch in ">+~":
+                combinator = ch
             continue
         buf.append(ch)
-        i += 1
     compound = "".join(buf).strip()
     if compound:
         tokens.append((combinator, compound))
@@ -224,52 +211,57 @@ def _skip_parens(selector: str, i: int) -> int:
 
 
 def _specificity(selector: str) -> tuple[int, int, int]:
-    ids = len(re.findall(r"#[A-Za-z0-9_-]+", selector))
-    classes = len(re.findall(r"\.[A-Za-z0-9_-]+", selector))
-    attrs = len(re.findall(r"\[[^\]]+\]", selector))
-    pseudos = [p for p in re.findall(r"(?<!:):(?!:)([A-Za-z_-]+)", selector) if p != "not"]
-    types = 0
+    """CSS Selectors 4: :is(), :not() and :has() count as their most specific argument, :where() as nothing."""
+    ids = classes = types = 0
     i, n = 0, len(selector)
+
+    def name_end(j: int) -> int:
+        while j < n and (selector[j].isalnum() or selector[j] in "-_"):
+            j += 1
+        return j
+
     while i < n:
-        if selector[i] in " \t\n>+~,":
-            i += 1
-            continue
-        if selector[i] in "#.:[":
-            if selector[i] == "[":
-                end = selector.find("]", i)
-                # find returns -1 when ']' is missing; +1 would restart the scan at 0.
-                i = n if end == -1 else end + 1
-            elif selector[i] == ":":
-                if selector.startswith("::", i):
-                    i += 2
-                    types += 1
-                    while i < n and (selector[i].isalnum() or selector[i] in "-_"):
-                        i += 1
-                    if i < n and selector[i] == "(":
-                        i = _skip_parens(selector, i)
-                elif selector.startswith((":not(", ":is(", ":has("), i):
-                    i = selector.find("(", i) + 1
-                else:
-                    i += 1
-                    while i < n and (selector[i].isalnum() or selector[i] in "-_"):
-                        i += 1
-                    if i < n and selector[i] == "(":
-                        i = _skip_parens(selector, i)
-            else:
-                i += 1
-                while i < n and (selector[i].isalnum() or selector[i] in "-_"):
-                    i += 1
-            continue
-        if selector[i] == "*":
-            i += 1
-            continue
-        if selector[i].isalpha():
+        ch = selector[i]
+        if ch == "[":
+            # The closing bracket is the next one outside quotes. Without one the rest is not counted.
+            end, quote = None, ""
+            for j in range(i + 1, n):
+                if quote:
+                    quote = "" if selector[j] == quote else quote
+                elif selector[j] in "\"'":
+                    quote = selector[j]
+                elif selector[j] == "]":
+                    end = j
+                    break
+            if end is None:
+                break
+            classes += 1
+            i = end + 1
+        elif ch == ":":
+            element = selector.startswith("::", i)
+            start = i + (2 if element else 1)
+            i = name_end(start)
+            name = selector[start:i].lower()
+            args = ""
+            if i < n and selector[i] == "(":
+                end = _skip_parens(selector, i)
+                args, i = selector[i + 1 : end - 1], end
+            if element:
+                types += 1
+            elif name in ("is", "not", "has"):
+                a, b, c = max((_specificity(arg) for arg in _split_selectors(args)), default=(0, 0, 0))
+                ids, classes, types = ids + a, classes + b, types + c
+            elif name != "where":
+                classes += 1
+        elif ch in "#.":
+            ids, classes = ids + (ch == "#"), classes + (ch == ".")
+            i = name_end(i + 1)
+        elif ch.isalpha():
             types += 1
-            while i < n and (selector[i].isalnum() or selector[i] in "-_"):
-                i += 1
-            continue
-        i += 1
-    return (ids, classes + attrs + len(pseudos), types)
+            i = name_end(i)
+        else:
+            i += 1
+    return (ids, classes, types)
 
 
 def _display_decl(body: str) -> tuple[str, bool] | None:
@@ -332,6 +324,38 @@ def test_a_functional_pseudo_class_argument_is_not_a_type_selector() -> None:
     assert _specificity(":nth-child(2n+1)") == (0, 1, 0)
     assert _specificity("div:nth-of-type(odd)") == (0, 1, 1)
     assert _specificity(":not(span)") == (0, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("selector", "want"),
+    [
+        (":is(#a, .b)", (1, 0, 0)),
+        ("div:has(> span.x)", (0, 1, 2)),
+        (":not(.a, #b)", (1, 0, 0)),
+        (":where(#a, .b[x]) p", (0, 0, 1)),
+        ('a[href$=".png"]', (0, 1, 1)),
+    ],
+)
+def test_specificity_of_functional_pseudo_classes_and_quoted_values(selector, want) -> None:
+    assert _specificity(selector) == want
+
+
+@pytest.mark.parametrize("value", ['"hello world"', '"a>b"', "'a+b ~ c'", '"x]y, z"'])
+def test_a_quoted_attribute_value_is_not_split_at_combinators_or_commas(value) -> None:
+    selector = f"#ctx [title={value}]"
+    assert _split_selectors(selector) == [selector]
+    assert _compounds(selector) == [("", "#ctx"), (" ", f"[title={value}]")]
+
+
+@pytest.mark.parametrize("element", ["title", "sidebar", "bar"])
+def test_a_hidden_panel_of_the_hud_stays_hidden(tmp_path: Path, element) -> None:
+    css = _served_style(tmp_path)
+    assert display_of(css, El("div", element, frozenset({"hidden"}), None)) == "none"
+    assert display_of(css, El("div", element, frozenset(), None)) == "flex"
+
+
+def test_a_hidden_fieldset_stays_hidden(tmp_path: Path) -> None:
+    assert display_of(_served_style(tmp_path), El("fieldset", None, frozenset({"hidden"}), None)) == "none"
 
 
 def test_hidden_child_of_ctx_stays_hidden(tmp_path: Path) -> None:

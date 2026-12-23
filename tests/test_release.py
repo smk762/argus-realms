@@ -36,11 +36,19 @@ def test_a_version_s_notes_are_its_own_section_only():
     assert release_notes.section(text, "1.1") == ""
 
 
-def test_a_tag_without_notes_stops_the_release_before_anything_is_published(monkeypatch):
+def test_a_tag_without_notes_fails_the_notes_check(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["release_notes.py", "v99.0.0"])
     with pytest.raises(SystemExit, match="no notes for 99.0.0"):
         release_notes.main()
+
+
+def test_nothing_is_published_unless_the_notes_job_passes():
+    assert any("release_notes.py" in step.get("run", "") for step in JOBS["notes"]["steps"])
     assert JOBS["image"]["needs"] == "notes" and JOBS["github-release"]["needs"] == "image"
+    # An `if:` with always() or failure() would run a job after the one it needs had failed.
+    for job in ("image", "github-release"):
+        assert "if" not in JOBS[job], job
+    assert not any("continue-on-error" in node for node in (JOBS["notes"], *JOBS["notes"]["steps"]))
 
 
 def test_every_released_version_has_notes_newest_first():
@@ -71,3 +79,10 @@ def test_only_the_job_that_publishes_may_write():
     assert "permissions" not in JOBS["notes"]
     assert JOBS["image"]["permissions"] == {"contents": "read", "packages": "write"}
     assert JOBS["github-release"]["permissions"] == {"contents": "write"}
+
+
+def test_the_deploy_doc_says_which_commits_reach_production():
+    pages = (ROOT / ".github" / "workflows" / "pages.yml").read_text()
+    assert "prod-from: tag" in pages
+    doc = (ROOT / "docs" / "deploy.md").read_text().split("## 6. Build and deploy")[1].split("\n**")[0]
+    assert "to staging" in doc and "to production from a `v*` release tag" in doc

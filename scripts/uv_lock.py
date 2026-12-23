@@ -10,9 +10,7 @@ def _norm(name: str) -> str:
 
 def _requirement_name(spec: str) -> str:
     """The distribution name from a PEP 508 requirement or a bare lock-file name."""
-    name = spec.strip()
-    for sep in ("[", " ", ";", "=", "<", ">", "!", "~"):
-        name = name.split(sep, 1)[0]
+    name = re.match(r"[A-Za-z0-9._-]*", spec.strip())[0]  # a PEP 508 name ends at the first other character
     return _norm(name)
 
 
@@ -27,9 +25,9 @@ def dependency_names(specs) -> set[str]:
 
 
 def direct_dependency_names(lock: dict, project_name: str) -> set[str]:
-    """Names the root package lists as dependencies, including extras.
+    """Names the root package lists as dependencies, including extras and dependency groups.
 
-    uv records extras under optional-dependencies. Those are still direct: a name that
+    uv records extras under optional-dependencies and dependency groups under dev-dependencies. Those are still direct: a name that
     only appears on some other package is transitive and must not count.
     """
     want = _norm(project_name)
@@ -38,8 +36,9 @@ def direct_dependency_names(lock: dict, project_name: str) -> set[str]:
         raise ValueError(f"lock names {len(roots)} packages called {project_name!r}, expected 1")
     root = roots[0]
     names = dependency_names(root.get("dependencies"))
-    for group in (root.get("optional-dependencies") or {}).values():
-        names |= dependency_names(group)
+    for key in ("optional-dependencies", "dev-dependencies"):
+        for group in (root.get(key) or {}).values():
+            names |= dependency_names(group)
     return names
 
 
