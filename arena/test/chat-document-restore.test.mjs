@@ -30,6 +30,8 @@ test("the confirmation test restores globalThis.document", async () => {
   const mount = { review: async () => { throw new Error("not one of your cities"); } };
   const sentinel = { URL: "http://kept.example/" };
 
+  const hadDocument = Object.hasOwn(globalThis, "document");
+  const original = globalThis.document;
   globalThis.document = sentinel;
   try {
     await run(BASE, a, mount, assert);
@@ -38,6 +40,7 @@ test("the confirmation test restores globalThis.document", async () => {
     await run(BASE, a, mount, assert);
     assert.equal(Object.hasOwn(globalThis, "document"), false, "confirmation test leaked globalThis.document");
   } finally {
-    delete globalThis.document;
+    if (hadDocument) globalThis.document = original;
+    else delete globalThis.document;
   }
 });
