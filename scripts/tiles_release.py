@@ -154,8 +154,15 @@ def _mark(record: dict, tiles: Path) -> None:
     missing = [p.parent for p in paths if not p.parent.is_dir()]
     if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
         raise FileNotFoundError(missing[0])
-    for path in paths:
-        path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+    written: list[Path] = []
+    try:
+        for path in paths:
+            path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+            written.append(path)
+    except OSError:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def unpack(archive: Path, record: dict, tiles: Path) -> None:
