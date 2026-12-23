@@ -121,6 +121,19 @@ def test_a_missing_area_directory_does_not_leave_earlier_areas_marked(tmp_path):
     assert list(tiles.rglob(".fetched")) == []
 
 
+def test_a_failed_mark_write_does_not_leave_earlier_areas_marked(tmp_path):
+    """A later .fetched path that cannot be written must roll back marks already written."""
+    assert len(AREAS) >= 2
+    tiles = tmp_path / "tiles"
+    for area in AREAS:
+        (tiles / area).mkdir(parents=True)
+    (tiles / AREAS[1] / ".fetched").mkdir()
+    record = {"tag": "tiles-partial", "areas": AREAS}
+    with pytest.raises(OSError):
+        tr._mark(record, tiles)
+    assert not (tiles / AREAS[0] / ".fetched").exists()
+
+
 def test_a_changed_archive_is_refused(tmp_path):
     archive, _, lock = _packed(tmp_path)
     data = bytearray(archive.read_bytes())
