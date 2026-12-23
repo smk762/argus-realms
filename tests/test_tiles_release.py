@@ -324,7 +324,7 @@ def test_a_tile_set_tag_is_never_the_version(tmp_path):
     assert git(*raw["git_describe_command"][1:]).startswith("v0.1.0-1-g")
 
 
-@pytest.mark.parametrize("asset", ["../tiles.tar", "/tmp/tiles.tar", "a/tiles.tar", "..", "", ".hidden.tar", 7])
+@pytest.mark.parametrize("asset", ["../tiles.tar", "/abs/tiles.tar", "a/tiles.tar", "..", "", ".hidden.tar", 7])
 def test_an_asset_name_cannot_leave_the_cache(tmp_path, monkeypatch, asset):
     archive, record, lock = _packed(tmp_path)
     lock.write_text(json.dumps({**record, "asset": asset}))

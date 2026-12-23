@@ -43,17 +43,30 @@ def test_solo_session_flow(client):
 
 
 def test_a_session_id_is_an_unguessable_bearer_key(client, monkeypatch):
-    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits."""
+    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits.
+
+    The solo API is local-only (`make preview`) and carries the unrevocable capability in `/api/solo/{sid}/...`;
+    any proxy must scrub those paths from logs, and responses set `Referrer-Policy: no-referrer` and `no-store`.
+    """
     import base64
     import secrets
 
     # Length and uniqueness can't show randomness (a padded counter passes both), so check the source too.
     issued, real = [], secrets.token_urlsafe
     monkeypatch.setattr(secrets, "token_urlsafe", lambda n: issued.append(real(n)) or issued[-1])
-    sids = {client.post("/api/solo", json={}).json()["id"] for _ in range(2)}
+    created = [client.post("/api/solo", json={}) for _ in range(2)]
+    sids = {r.json()["id"] for r in created}
     assert len(sids) == 2 and sids == set(issued)
+    for r in created:
+        assert r.headers.get("referrer-policy") == "no-referrer"
+        assert r.headers.get("cache-control") == "no-store"
     for sid in sids:
         assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) * 8 >= 128
+        st = client.get(f"/api/solo/{sid}/state")
+        assert st.status_code == 200
+        assert st.headers.get("referrer-policy") == "no-referrer"
+        assert st.headers.get("cache-control") == "no-store"
+    assert client.get("/").headers.get("referrer-policy") == "no-referrer"
     assert client.get("/api/solo/" + "A" * 22 + "/state").status_code == 404
 
 

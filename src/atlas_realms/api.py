@@ -52,10 +52,21 @@ def create_app(tiles: Path, web: Path = WEB, outline: Path = OUTLINE) -> FastAPI
     seen: dict[str, float] = {}  # sid -> last request (monotonic)
     # The sid is the game's bearer capability (128 random bits): whoever holds it plays that game, from any address,
     # since a phone changes address and players behind one NAT share one. The creating address only counts towards
-    # MAX_PER_CLIENT; it is not an owner and no route checks it.
+    # MAX_PER_CLIENT; it is not an owner and no route checks it. Solo mode is local-only (`make preview`), the sid
+    # has no revocation before session eviction, and any reverse proxy in front of it must scrub `/api/solo/<sid>/`
+    # from access logs. Responses carry `Referrer-Policy: no-referrer` (and `Cache-Control: no-store` on `/api/solo/`)
+    # so browsers do not leak session URLs in Referer headers or caches.
     created_by: dict[str, str] = {}  # sid -> the client address that created it
     lock = threading.Lock()  # the sync routes run in a threadpool
     builds = threading.BoundedSemaphore(MAX_BUILDS)
+
+    @app.middleware("http")
+    async def solo_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path == "/api/solo" or request.url.path.startswith("/api/solo/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
 
     def get(sid: str) -> Session:
         with lock:
