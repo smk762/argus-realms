@@ -264,11 +264,12 @@ def load_record(vendor: Path = VENDOR) -> dict:
         if entry["as"] != expected:
             raise DocsError(f"sync.json vendors {upstream} as {entry['as']!r}, not {expected!r}")
         path = vendor / entry["as"]
-        if not path.is_file() or sha256_hex(path.read_bytes()) != entry["sha256"]:
+        data = path.read_bytes() if path.is_file() else None
+        if data is None or sha256_hex(data) != entry["sha256"]:
             raise DocsError(f"docs/atlas/{entry['as']} differs from its record: re-import instead of editing it")
         # The bytes just hashed, decoded the same way on every machine: the gate must read what was verified.
         try:
-            text = path.read_bytes().decode("utf-8") if path.suffix == ".md" else image_text(path.read_bytes())
+            text = data.decode("utf-8") if path.suffix == ".md" else image_text(data)
         except UnicodeDecodeError as e:
             raise DocsError(f"docs/atlas/{entry['as']} is not UTF-8: {e}") from e
         if found := opsec_findings(text):

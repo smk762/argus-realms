@@ -167,19 +167,28 @@ def _markdown_section(text, heading):
     """Text from a heading line up to, but not including, the next heading of the same or higher level."""
     # A heading given with its trailing space ("## 9. ") is a prefix; any other must be the whole line.
     whole = "" if heading.endswith(" ") else r"(?=\n|\Z)"
-    found = re.search(rf"^{re.escape(heading)}{whole}", text, re.M)
+    # A `#` line inside a fenced code block is not a heading: blank the fences, keeping every offset.
+    fenced = r"^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)"
+    prose = re.sub(fenced, lambda m: re.sub(r"[^\n]", " ", m[0]), text, flags=re.M | re.S)
+    found = re.search(rf"^{re.escape(heading)}{whole}", prose, re.M)
     if found is None:
         raise ValueError(f"no heading {heading!r}")
     level = len(heading) - len(heading.lstrip("#"))
-    after = text[found.end() :]
-    following = re.search(rf"\n#{{1,{level}}} ", after)
-    return found[0] + after[: following.start() if following else len(after)]
+    following = re.compile(rf"\n#{{1,{level}}} ").search(prose, found.end())
+    return text[found.start() : following.start() if following else len(text)]
 
 
 def test_a_markdown_section_keeps_its_subsections_and_matches_a_whole_heading():
     text = "intro\n# Title\na\n## Foobar\nb\n## Foo\nc\n### Deep\nd\n# Next\ne\n"
     assert _markdown_section(text, "# Title") == "# Title\na\n## Foobar\nb\n## Foo\nc\n### Deep\nd"
     assert _markdown_section(text, "## Foo") == "## Foo\nc\n### Deep\nd"
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_a_markdown_section_reads_past_a_comment_in_a_code_block(fence):
+    code = f"{fence}sh\n# a comment\n## Foo\n{fence}\n"
+    text = f"{code}## Foo\n{code}after\n## Next\n"
+    assert _markdown_section(text, "## Foo") == f"## Foo\n{code}after"
 
 
 def test_the_deploy_docs_record_the_version_query():

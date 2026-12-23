@@ -17,9 +17,12 @@ def function_source(src: str, header: str) -> str:
 
 
 def _without_comments(js: str) -> str:
-    """`js` with its comments removed. Strings are matched first, so a `//` inside a URL stays."""
-    token = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?\*/"""
-    return re.sub(token, lambda m: "" if m[0].startswith(("//", "/*")) else m[0], js, flags=re.S)
+    """`js` with its comments removed. Strings and regex literals are matched too, so a `//` or a quote inside
+    one is left alone. A `/` starts a regex only where a value can't have just ended; after `)` it is division."""
+    string = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"""
+    regex = r"(?:(?<![^\s(,=:\[!&|?{};+*%<>~^-])|(?<=return))/(?![/*\s])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+    token = rf"(?P<comment>//[^\n]*|/\*(?s:.*?)\*/)|{string}|{regex}"
+    return re.sub(token, lambda m: "" if m["comment"] else m[0], js)
 
 
 def _wired_on_each_new_map(init: str, show: str) -> bool:
@@ -46,5 +49,8 @@ def test_one_wiring_point_is_not_enough():
     assert _wired_on_each_new_map(wired_init, wired_show)
     assert not _wired_on_each_new_map(wired_init.replace("  map.on", "  // map.on"), wired_show)
     assert not _wired_on_each_new_map(wired_init, wired_show.replace("await initMap();", "/* await initMap() */"))
+    for literal in ('s.replace(/"/g, "")', "x = /`/;", "return /[/']+/.test(s);"):
+        assert _without_comments(f"{literal} // gone") == f"{literal} "
+    assert _without_comments("a = b / 2; // c / d") == "a = b / 2; "
     src = Path(__file__).read_text()
     assert "foldPhoneOnMapClick" + '" in init or' not in src
