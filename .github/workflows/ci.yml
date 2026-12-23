@@ -154,9 +154,10 @@ jobs:
 
   # Every action runs the code its pin names (git-bolt, argus-ci ADR-0013): an argus-ci SHA must be a release signed by
   # the key in .bolt/argus-ci-release-signers (our own copy), a third-party one must have the BLAKE3 digest recorded in
-  # .bolt/pins.lock. Not a reusable workflow: argus-ci can't vouch for its own pin. A new or bumped third-party action
-  # fails with MISSING PIN until `git bolt lock` is run and committed, after reading the upstream diff. Exit code 2 (a
-  # locked SHA whose contents differ) means stop and investigate: never re-lock it.
+  # .bolt/pins.lock. Not a reusable workflow: argus-ci can't vouch for its own pin. On pull requests the trust roots
+  # (.bolt/argus-ci-release-signers, .bolt/policy, .bolt/pins.lock) come from the base branch so a PR cannot approve its
+  # own action digest or signer key; changes to `.bolt/` are gated by CODEOWNERS and land before a workflow bumps its
+  # pin. Exit code 2 (a locked SHA whose contents differ) means stop and investigate: never re-lock it.
   pins:
     runs-on: ubuntu-latest
     env:
@@ -166,13 +167,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check out pin trust roots from base branch
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: .bolt-base
+          sparse-checkout: .bolt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install git-bolt
         run: |
           curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/git-bolt"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
+      - name: Load pin trust roots
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bolt-trust"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            cp .bolt-base/.bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
+            cp .bolt-base/.bolt/policy .bolt/policy
+            cp .bolt-base/.bolt/pins.lock .bolt/pins.lock
+            rm -rf .bolt-base
+          else
+            cp .bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
+          fi
+          git config --global gpg.ssh.allowedSignersFile "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
       - run: git bolt verify pins
 
   # The shared world on Kubernetes (deploy/k8s/): a kind cluster with Calico (so NetworkPolicy is enforced), the

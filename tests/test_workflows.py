@@ -90,3 +90,28 @@ def test_the_post_deploy_check_fails_when_there_is_no_tile_to_check(tmp_path, fi
             "https://atlas.test/tiles/nz/antique/5/1/2.png",
             "https://realms.test/tiles/nz/antique/5/1/2.webp",
         ]
+
+
+def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
+    """A PR must not approve its own action digests or signer keys by editing `.bolt/` in the PR head."""
+    steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
+    base_checkouts = [
+        s
+        for s in steps
+        if s.get("if") == "github.event_name == 'pull_request'"
+        and (s.get("with") or {}).get("ref") == "${{ github.base_ref }}"
+        and (s.get("with") or {}).get("sparse-checkout") == ".bolt"
+    ]
+    assert len(base_checkouts) == 1, "pins job must check out .bolt from github.base_ref on pull_request"
+    assert PINNED.match(base_checkouts[0]["uses"])
+    base_path = base_checkouts[0]["with"]["path"]
+
+    load_step = next((s for s in steps if "allowedSignersFile" in (s.get("run") or "")), None)
+    assert load_step is not None
+    run = load_step["run"]
+    assert "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers" not in run
+    for root_file in ("argus-ci-release-signers", "policy", "pins.lock"):
+        assert f"{base_path}/.bolt/{root_file}" in run, f"missing base-branch trust root copy for {root_file}"
+
+    codeowners = (WORKFLOWS.parent / "CODEOWNERS").read_text()
+    assert any(line.strip().startswith("/.bolt/") for line in codeowners.splitlines())
