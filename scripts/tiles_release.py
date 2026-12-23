@@ -177,7 +177,9 @@ def unpack(archive: Path, record: dict, tiles: Path) -> None:
 def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     record = json.loads(lock.read_text())
     asset = record["asset"]
-    if asset in ("", ".", "..") or Path(asset).name != asset:  # it names a file in the cache, and nothing outside it
+    try:  # it names a file in the cache, and nothing outside it
+        safe_name(asset, label="asset")
+    except ValueError:
         sys.exit(f"{lock.name}: asset {asset!r} is not a plain file name")
     missing = sorted(set(areas) - set(record["areas"]))
     if missing:
@@ -191,7 +193,7 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     if there:  # never mix two sets
         sys.exit(f"{tiles} already holds {', '.join(there)}: move it aside first")
     cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / record["asset"]
+    archive = cache / asset
     if not archive.exists():
         url = f"{RELEASES}/{record['tag']}/{record['asset']}"
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:

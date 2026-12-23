@@ -613,11 +613,12 @@ def test_an_egress_rule_without_a_destination_counts_as_public(rule):
 
 def _credential_sources(spec: dict) -> list[str]:
     """Every way a pod spec could be handed a password: the variable itself, anything from a Secret or a whole
-    Secret or ConfigMap, and a mounted Secret, in any container."""
+    Secret or ConfigMap, a connection string with one in it, and a mounted Secret, in any container."""
     found = []
     for c in [*(spec.get("initContainers") or []), *spec["containers"]]:
         for item in c.get("env") or []:
-            if item["name"] == "PGPASSWORD" or "secretKeyRef" in (item.get("valueFrom") or {}):
+            in_url = re.search(r"://[^/@\s]*:[^/@\s]+@|\bpassword\s*=", item.get("value") or "", re.I)
+            if item["name"] == "PGPASSWORD" or "secretKeyRef" in (item.get("valueFrom") or {}) or in_url:
                 found.append(f"{c['name']}: env {item['name']}")
         if c.get("envFrom"):
             found.append(f"{c['name']}: envFrom")
@@ -636,6 +637,9 @@ def _credential_sources(spec: dict) -> list[str]:
         {"containers": [{"name": "c"}, {"name": "d", "env": [{"name": "PGPASSWORD", "value": "x"}]}]},
         {"containers": [{"name": "c"}], "initContainers": [{"name": "i", "envFrom": [{"secretRef": {"name": "s"}}]}]},
         {"containers": [{"name": "c"}], "volumes": [{"name": "v", "secret": {"secretName": "s"}}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://u:pw@db:5432/x"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "host=db user=u password=pw"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://db/x?password=pw"}]}]},
         {"containers": [{"name": "c"}], "volumes": [{"name": "v", "projected": {"sources": [{"secret": {}}]}}]},
     ],
 )

@@ -197,10 +197,14 @@ def _match_compound(compound: str, el: El) -> bool:
 
 def _skip_parens(selector: str, i: int) -> int:
     """Index after the matching ')' for a '(' at i, or the end of the string."""
-    depth = 0
+    depth, quote = 0, ""
     n = len(selector)
     while i < n:
-        if selector[i] == "(":
+        if quote:
+            quote = "" if selector[i] == quote else quote
+        elif selector[i] in "\"'":
+            quote = selector[i]
+        elif selector[i] == "(":
             depth += 1
         elif selector[i] == ")":
             depth -= 1
@@ -246,7 +250,8 @@ def _specificity(selector: str) -> tuple[int, int, int]:
             if i < n and selector[i] == "(":
                 end = _skip_parens(selector, i)
                 args, i = selector[i + 1 : end - 1], end
-            if element:
+            # CSS 2 pseudo-elements are still pseudo-elements when written with one colon.
+            if element or name in ("before", "after", "first-line", "first-letter"):
                 types += 1
             elif name in ("is", "not", "has"):
                 a, b, c = max((_specificity(arg) for arg in _split_selectors(args)), default=(0, 0, 0))
@@ -318,6 +323,8 @@ def _served_style(tmp_path: Path) -> str:
 def test_a_pseudo_element_counts_as_a_type_selector() -> None:
     assert _specificity("div::before") == (0, 0, 2)
     assert _specificity("::after") == (0, 0, 1)
+    assert _specificity("p:before") == (0, 0, 2)
+    assert _specificity(":first-letter") == (0, 0, 1)
 
 
 def test_a_functional_pseudo_class_argument_is_not_a_type_selector() -> None:
@@ -334,6 +341,8 @@ def test_a_functional_pseudo_class_argument_is_not_a_type_selector() -> None:
         (":not(.a, #b)", (1, 0, 0)),
         (":where(#a, .b[x]) p", (0, 0, 1)),
         ('a[href$=".png"]', (0, 1, 1)),
+        (':not([title=")"], #a)', (1, 0, 0)),
+        ('p:is([data-x=")"]).b', (0, 2, 1)),
     ],
 )
 def test_specificity_of_functional_pseudo_classes_and_quoted_values(selector, want) -> None:

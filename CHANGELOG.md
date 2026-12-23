@@ -9,6 +9,9 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 
 ### Fixed
 
+- Both game pages skip a hex that the game state and the map geometry disagree about, instead of failing on every
+  update.
+- In the shared world's web page, hidden panels stay hidden: its own `display` rules showed them anyway.
 - The arena's 404 page is styled: it linked only the shared tokens, which are variables, so it rendered as browser
   defaults on white.
 
