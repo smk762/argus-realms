@@ -219,9 +219,28 @@ def _specificity(selector: str) -> tuple[int, int, int]:
     ids = classes = types = 0
     i, n = 0, len(selector)
 
+    def escape_end(j: int) -> int:
+        # CSS Syntax 3: `\` + 1-6 hex digits (+ optional single whitespace), or `\` + any single character.
+        j += 1
+        if j >= n:
+            return j
+        if selector[j] in "0123456789abcdefABCDEF":
+            end = min(j + 6, n)
+            while j < end and selector[j] in "0123456789abcdefABCDEF":
+                j += 1
+            if j < n and selector[j] in " \t\n\r\f":
+                j += 1
+            return j
+        return j + 1
+
     def name_end(j: int) -> int:
-        while j < n and (selector[j].isalnum() or selector[j] in "-_"):
-            j += 1
+        while j < n:
+            if selector[j] == "\\":
+                j = escape_end(j)
+            elif selector[j].isalnum() or selector[j] in "-_":
+                j += 1
+            else:
+                break
         return j
 
     while i < n:
@@ -229,14 +248,19 @@ def _specificity(selector: str) -> tuple[int, int, int]:
         if ch == "[":
             # The closing bracket is the next one outside quotes. Without one the rest is not counted.
             end, quote = None, ""
-            for j in range(i + 1, n):
+            j = i + 1
+            while j < n:
                 if quote:
+                    if selector[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
                     quote = "" if selector[j] == quote else quote
                 elif selector[j] in "\"'":
                     quote = selector[j]
                 elif selector[j] == "]":
                     end = j
                     break
+                j += 1
             if end is None:
                 break
             classes += 1
@@ -261,7 +285,7 @@ def _specificity(selector: str) -> tuple[int, int, int]:
         elif ch in "#.":
             ids, classes = ids + (ch == "#"), classes + (ch == ".")
             i = name_end(i + 1)
-        elif ch.isalpha():
+        elif ch.isalpha() or ch == "\\":
             types += 1
             i = name_end(i)
         else:
@@ -395,3 +419,11 @@ def test_unclosed_attribute_selector_does_not_loop() -> None:
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0.0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def test_specificity_handles_css_escapes() -> None:
+    assert _specificity(r".md\:flex") == (0, 1, 0)
+    assert _specificity(r".w-1\.5") == (0, 1, 0)
+    assert _specificity(r"#a\:b") == (1, 0, 0)
+    assert _specificity(r"\31 a.md\:flex") == (0, 1, 1)
+    assert _specificity(r"div.md\:flex:hover") == (0, 2, 1)

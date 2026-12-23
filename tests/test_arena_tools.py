@@ -181,14 +181,60 @@ def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
 
 
 def test_add_fog_refuses_a_region_id_that_leaves_the_output_directory(tmp_path):
-    out = tmp_path / "out"
-    out.mkdir()
-    # `fog-` + `foo/../../../escaped` resolves outside `out`.
+    out = tmp_path / "sub" / "out"
+    out.mkdir(parents=True)
+    # `fog-` + `foo/../../../escaped` resolves to `tmp_path / "escaped.webp"`, outside `out`.
     manifest = {"region": {"id": "foo/../../../escaped"}, "bounds": [174.0, -42.0, 176.0, -40.0]}
+    escaped = (out / f"fog-{manifest['region']['id']}.webp").resolve()
+    assert escaped == (tmp_path / "escaped.webp").resolve()
+    before = sorted(tmp_path.rglob("*"))
     with pytest.raises(ValueError, match="region id"):
         build.add_fog(out, manifest)
-    assert not (tmp_path / "escaped.webp").exists()
-    assert list(tmp_path.rglob("*.webp")) == []
+    assert not escaped.exists()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_bombadil_run_fails_when_server_never_answers(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    arena_dir = tmp_path / "arena"
+    (arena_dir / "bombadil").mkdir(parents=True)
+    (arena_dir / "dist").mkdir()
+    (arena_dir / "dist" / "index.html").write_text("<p>ok</p>")
+    (arena_dir / "node_modules" / ".bin").mkdir(parents=True)
+
+    run_sh = arena_dir / "bombadil" / "run.sh"
+    shutil.copy2(Path(__file__).resolve().parents[1] / "arena" / "bombadil" / "run.sh", run_sh)
+
+    marker = tmp_path / "bombadil-ran"
+    bombadil = arena_dir / "node_modules" / ".bin" / "bombadil"
+    bombadil.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+    bombadil.chmod(0o755)
+
+    chrome = tmp_path / "chrome"
+    chrome.write_text("#!/bin/sh\nexit 0\n")
+    chrome.chmod(0o755)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    # Stub node stays alive without listening so `kill -0` succeeds while curl never gets an answer.
+    node_stub = fake_bin / "node"
+    node_stub.write_text(f"#!/bin/sh\necho 'server stuck'\nexec {sys.executable} -c 'import time; time.sleep(60)'\n")
+    node_stub.chmod(0o755)
+    curl_stub = fake_bin / "curl"
+    curl_stub.write_text("#!/bin/sh\nexit 7\n")
+    curl_stub.chmod(0o755)
+    sleep_stub = fake_bin / "sleep"
+    sleep_stub.write_text("#!/bin/sh\nexit 0\n")
+    sleep_stub.chmod(0o755)
+
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "CHROME": str(chrome)}
+    done = subprocess.run(["bash", str(run_sh)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "server stuck" in done.stderr
+    assert not marker.exists()
 
 
 # -- sea_fog ---------------------------------------------------------------------------------------

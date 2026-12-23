@@ -187,13 +187,22 @@ def _unsafe_load_sites(source: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             if node.module and node.module.split(".")[0] in UNSAFE_LOADERS:
                 hits.append(f"from {node.module} import ...")
+            loader_aliases = [a.name for a in node.names if a.name.split(".")[0] in UNSAFE_LOADERS]
+            for alias in loader_aliases:
+                hits.append(f"from {'.' * node.level}{node.module or ''} import {alias}")
+            if node.level > 0 and not loader_aliases:
+                hits.append(f"from {'.' * node.level}{node.module or ''} import ...")
         elif isinstance(node, ast.Attribute):
             if node.attr in UNSAFE_ATTRS or (isinstance(node.value, ast.Name) and node.value.id in UNSAFE_LOADERS):
                 hits.append(f"{getattr(node.value, 'id', '?')}.{node.attr}")
-        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+        elif isinstance(node, ast.Call):
             name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name in {"__import__", "import_module"} and str(node.args[0].value).split(".")[0] in UNSAFE_LOADERS:
-                hits.append(f"{name}({node.args[0].value!r})")
+            if name in {"__import__", "import_module"}:
+                arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+                if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+                    hits.append(f"{name}(<dynamic>)")
+                elif arg.value.split(".")[0] in UNSAFE_LOADERS:
+                    hits.append(f"{name}({arg.value!r})")
     return hits
 
 
@@ -206,12 +215,19 @@ def _unsafe_load_sites(source: str) -> list[str]:
         "import cPickle as cp\n",
         "from pickle import loads\nloads(b)\n",
         "from marshal import loads\n",
+        "from . import pickle\n",
+        "from .. import marshal\n",
+        "from . import helper\n",
         "import shelve\n",
         "import dill.loads\n",
         "x = pickle.loads(b)\n",
         "u = pickle.Unpickler(f)\n",
         "m = __import__('pickle')\n",
+        "m = __import__(var)\n",
         "m = importlib.import_module('_pickle')\n",
+        "m = importlib.import_module(name)\n",
+        "m = importlib.import_module(name='pickle')\n",
+        "m = importlib.import_module(name=mod)\n",
     ],
 )
 def test_pickle_guard_flags_every_import_form(source):
@@ -219,7 +235,10 @@ def test_pickle_guard_flags_every_import_form(source):
 
 
 def test_pickle_guard_passes_json_only_code():
-    assert _unsafe_load_sites("import json\nx = json.loads(b)\n") == []
+    assert (
+        _unsafe_load_sites("import json\nimport importlib\nx = json.loads(b)\nm = importlib.import_module('json')\n")
+        == []
+    )
 
 
 def test_restore_validates_raw_envelope_before_payload_and_blocks_atlas_realms_gadgets(arena, monkeypatch):

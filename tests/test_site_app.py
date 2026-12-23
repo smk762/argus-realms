@@ -265,7 +265,11 @@ let area;
 let chosen;
 const showArea = (a) => log.push(["showArea", a.id]);
 const styleTip = () => "";
-const choose = (name) => { chosen = name; layers = ["paint-b"]; };
+const choose = (name) => {
+  chosen = name;
+  layers = ["paint-" + area.id + "-" + name];
+  log.push(["choose", area.id, name]);
+};
 const applyOpacity = () => {};
 const document = { createElement: () => ({ dataset: {} }) };
 console.warn = () => {};
@@ -276,7 +280,7 @@ __CHOOSE__
   await chooseArea("b");
   failA(new Error("A's manifest is unreachable"));
   await pickA;
-  process.stdout.write(JSON.stringify({ area: area.id, layers, styles: $("styles").children.length, log }));
+  process.stdout.write(JSON.stringify({ area: area.id, chosen, layers, styles: $("styles").children.length, log }));
 })();
 """
 
@@ -294,8 +298,10 @@ def test_a_stale_areas_failure_leaves_the_area_chosen_since():
     ).stdout
     result = json.loads(out)
     assert result["area"] == "b"
-    assert result["layers"] == ["paint-b"]  # B's painted layer is not removed
+    assert result["chosen"] == "y"
+    assert result["layers"] == ["paint-b-y"]  # B's painted layer is not overwritten or removed
     assert result["styles"] == 1  # nor its style buttons
+    assert ["choose", "b", "y"] in result["log"] and not any(e[0] == "choose" and e[1] == "a" for e in result["log"])
     assert ["fitBounds", "B"] not in result["log"] and not any(e[0] == "removeLayer" for e in result["log"])
 
 
@@ -431,14 +437,20 @@ def _assert_parses(js: str) -> None:
     """The extracted text is a complete function, not a slice that happens to contain the looked-for line."""
     if NODE is None:
         pytest.skip("needs node")
-    assert js.lstrip().startswith(("function ", "async function ")), js[:80]
-    # Parsed as one parenthesised expression: a run of statements or two functions is a syntax error.
-    parsed = subprocess.run(
-        [NODE, "-e", "new (require('node:vm').Script)(" + json.dumps("(" + js + "\n)") + ")"],
-        capture_output=True,
-        text=True,
+    trimmed = js.strip()
+    assert trimmed.startswith(("function ", "async function ")), js[:80]
+    # Compile as a statement (rejects unbalanced parens like `function a(){}) + (function b(){}`) and evaluate as
+    # one parenthesised expression whose Function.prototype.toString equals the whole slice (rejects two functions
+    # joined by an operator such as `,`, `+`, or `||`).
+    check = (
+        "const vm = require('node:vm');"
+        f"const src = {json.dumps(trimmed)};"
+        "new vm.Script(src);"
+        "const fn = new vm.Script('(' + src + '\\n)').runInNewContext(Object.create(null), { timeout: 100 });"
+        "if (typeof fn !== 'function' || fn.toString() !== src) process.exit(1);"
     )
-    assert parsed.returncode == 0, parsed.stderr
+    parsed = subprocess.run([NODE, "-e", check], capture_output=True, text=True)
+    assert parsed.returncode == 0, parsed.stderr or f"not a single function: {js[:80]}"
 
 
 def test_function_source_skips_braces_in_strings_comments_templates_regex_and_signatures():
@@ -475,7 +487,18 @@ def test_function_source_skips_braces_in_strings_comments_templates_regex_and_si
         _assert_parses(js)
 
 
-@pytest.mark.parametrize("js", ["x = 1;", "a(); b();", "function a() {}\nfunction b() {}"])
+@pytest.mark.parametrize(
+    "js",
+    [
+        "x = 1;",
+        "a(); b();",
+        "function a() {}\nfunction b() {}",
+        "function a(){}) + (function b(){}",
+        "function a(){}, function b(){}",
+        "function a(){} + function b(){}",
+        "function a(){} || function b(){}",
+    ],
+)
 def test_the_parse_check_rejects_what_is_not_one_function(js):
     if NODE is None:
         pytest.skip("needs node")

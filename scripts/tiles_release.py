@@ -154,14 +154,21 @@ def _mark(record: dict, tiles: Path) -> None:
     missing = [p.parent for p in paths if not p.parent.is_dir()]
     if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
         raise FileNotFoundError(missing[0])
-    written: list[Path] = []
+    previous: list[tuple[Path, bytes | None]] = []
     try:
         for path in paths:
+            prior = path.read_bytes() if path.exists() else None
+            previous.append((path, prior))
             path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
-            written.append(path)
     except OSError:
-        for path in written:
-            path.unlink(missing_ok=True)
+        for path, prior in reversed(previous):
+            try:
+                if prior is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(prior)
+            except OSError:
+                pass
         raise
 
 
