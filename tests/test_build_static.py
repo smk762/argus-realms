@@ -49,14 +49,22 @@ def test_an_inline_script_on_any_page_fails_the_build() -> None:
         bs.security_headers("<p>ok</p>", "<script>x()</script>")
 
 
+def _tree(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
 def test_an_area_without_public_styles_or_no_areas_fails_before_anything_is_written(tmp_path: Path) -> None:
     record = {"atlas": {"commit": "a" * 40, "version": "0.3.1"}}
+    before = _tree(tmp_path)
     with pytest.raises(SystemExit, match="no areas"):
         bs.check_sync(tmp_path, record, [])
+    assert _tree(tmp_path) == before
     (tmp_path / "x").mkdir()
     (tmp_path / "x" / "manifest.json").write_text(json.dumps({"styles": [{"name": "antique", "patron_only": True}]}))
+    before = _tree(tmp_path)
     with pytest.raises(SystemExit, match="x: no public styles"):
         bs.check_sync(tmp_path, record, [{"id": "x"}])
+    assert _tree(tmp_path) == before
 
 
 ROOT = Path(__file__).resolve().parent.parent
