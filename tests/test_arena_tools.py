@@ -73,6 +73,8 @@ def test_not_found_checks_accept_valid_attribute_syntax_variants():
         '<META NAME="Robots" CONTENT="NoIndex">',
         '<meta name="robots" content="nofollow, noindex">',
         '<meta name = "robots" content = "noindex">',
+        '<meta name="robots" content="none">',
+        '<meta name="robots" content="None">',
     ):
         build.check_not_found(page.replace('<meta name="robots" content="noindex">', robots))
     for link in (
@@ -176,6 +178,17 @@ def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="region id"):
         build.build(tmp_path / "dist", use_tiles=False)
     assert not (tmp_path / "dist" / "escaped.json").exists()
+
+
+def test_add_fog_refuses_a_region_id_that_leaves_the_output_directory(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    # `fog-` + `foo/../../../escaped` resolves outside `out`.
+    manifest = {"region": {"id": "foo/../../../escaped"}, "bounds": [174.0, -42.0, 176.0, -40.0]}
+    with pytest.raises(ValueError, match="region id"):
+        build.add_fog(out, manifest)
+    assert not (tmp_path / "escaped.webp").exists()
+    assert list(tmp_path.rglob("*.webp")) == []
 
 
 # -- sea_fog ---------------------------------------------------------------------------------------
@@ -453,6 +466,27 @@ def test_copy_pyodide_can_be_rerun_into_the_same_directory(tmp_path, monkeypatch
     except OSError as exc:
         pytest.fail(f"copy_pyodide cannot be rerun: {exc}")
     assert again == list(build.PACKAGES)
+
+
+def test_copy_pyodide_refuses_a_lockfile_name_that_leaves_the_cache(tmp_path, monkeypatch):
+    py = tmp_path / "pyodide"
+    py.mkdir()
+    (py / "package.json").write_text('{"version": "0.0.0"}')
+    for name in build.PYODIDE_CORE:
+        (py / name).write_bytes(b"core")
+    digest = hashlib.sha256(b"wheel").hexdigest()
+    packages = {name: {"file_name": f"{name}.whl", "sha256": digest, "depends": []} for name in build.PACKAGES}
+    packages[build.PACKAGES[0]]["file_name"] = "../escape.whl"
+    (py / "pyodide-lock.json").write_text(json.dumps({"packages": packages}))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(build, "PYODIDE", py)
+    monkeypatch.setattr(build, "CACHE", cache)
+    dest = tmp_path / "out"
+    with pytest.raises(ValueError, match="wheel file name"):
+        build.copy_pyodide(dest)
+    assert not (tmp_path / "escape.whl").exists()
+    assert not (cache / "escape.whl").exists()
 
 
 def test_download_refuses_a_redirect_off_http():
