@@ -126,6 +126,11 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
 
 
+# The 404 page's own sheet (arena/src/not-found.css). dh-tokens.css is variables only: with just that, the page
+# renders as browser defaults on white.
+NOT_FOUND_CSS = "/not-found.css"
+
+
 class _NotFoundMarks(HTMLParser):
     """Quote style, attribute order and case are all valid HTML. A literal `rel="canonical"` (or
     `name="robots" content="noindex"`) misses them, so a 404 can claim the home page as canonical or a valid
@@ -135,8 +140,17 @@ class _NotFoundMarks(HTMLParser):
         super().__init__()
         self.canonical = False
         self.noindex = False
+        self.styled = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        got = dict(attrs)
+        # Root-relative, because Pages serves the page at any depth: a relative href 404s under /a/b.
+        if (
+            tag == "link"
+            and "stylesheet" in (got.get("rel") or "").lower().split()
+            and got.get("href") == NOT_FOUND_CSS
+        ):
+            self.styled = True
         for name, value in attrs:
             # rel is a token list (`rel="icon canonical"` is still a canonical link).
             if name == "rel" and "canonical" in (value or "").lower().split():
@@ -172,6 +186,10 @@ def check_not_found(html: str) -> None:
         sys.exit("arena/src/404.html must not have a canonical link")
     if has_inline_script(html) or re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
+    if not marks.styled:
+        sys.exit(
+            'arena/src/404.html needs <link rel="stylesheet" href="/not-found.css">: the tokens alone style nothing'
+        )
 
 
 # Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the tag
@@ -507,6 +525,8 @@ def build(out: Path, use_tiles: bool) -> None:
     html = (SRC / "index.html").read_text()
     check_page(html)
     check_not_found((SRC / "404.html").read_text())
+    if not (SRC / NOT_FOUND_CSS.lstrip("/")).is_file():
+        sys.exit(f"arena/src{NOT_FOUND_CSS} is missing: 404.html links it")
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

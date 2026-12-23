@@ -1,0 +1,10 @@
+/* The 404 page (404.html). Its own small sheet: style.css lays out the map and the HUD, which this page doesn't
+   have. Colours are style.css's, so the page reads as Realms. */
+html, body { margin: 0; min-height: 100%; background: #15181d; color: #e8e4da; }
+/* The font goes on body, never html: the shared tokens are rem, so 1rem has to stay 16 px. */
+body { font: var(--dh-text-base)/1.5 var(--dh-font); }
+main { max-width: 34rem; margin: 0 auto; padding: 18vh var(--dh-space-6) var(--dh-space-12); text-align: center; }
+h1 { font-size: var(--dh-text-display); margin: 0 0 var(--dh-space-3); letter-spacing: 0.02em; }
+p { margin: 0; color: #9a968c; }
+a { color: #e0a84f; font-weight: var(--dh-weight-semibold); text-underline-offset: 3px; }
+a:hover, a:focus-visible { color: #e8e4da; }
