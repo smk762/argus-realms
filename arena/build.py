@@ -152,10 +152,10 @@ class _NotFoundMarks(HTMLParser):
 
 
 def _robots_noindex(content: str) -> bool:
-    """True when a robots content value includes the noindex directive (comma-separated, any case)."""
+    """True when a robots content value includes noindex, or none (which means noindex, nofollow)."""
     for part in content.lower().split(","):
         part = part.strip()
-        if part == "noindex" or part.startswith("noindex "):
+        if part in ("noindex", "none") or part.startswith("noindex "):
             return True
     return False
 
@@ -307,15 +307,16 @@ def copy_pyodide(dest: Path) -> list[str]:
     lock = json.loads((PYODIDE / "pyodide-lock.json").read_text())
     CACHE.mkdir(parents=True, exist_ok=True)
     for pkg in _wheels(lock):
-        cached = CACHE / pkg["file_name"]
+        file_name = safe_name(pkg["file_name"], label="wheel file name")
+        cached = CACHE / file_name
         if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != pkg["sha256"]:
-            url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{pkg['file_name']}"
-            print(f"  fetching {pkg['file_name']}")
+            url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{file_name}"
+            print(f"  fetching {file_name}")
             data = download(url)
             if hashlib.sha256(data).hexdigest() != pkg["sha256"]:
-                sys.exit(f"{pkg['file_name']}: sha256 does not match pyodide-lock.json")
+                sys.exit(f"{file_name}: sha256 does not match pyodide-lock.json")
             cached.write_bytes(data)
-        shutil.copy2(cached, dest / pkg["file_name"])
+        shutil.copy2(cached, dest / file_name)
     return list(PACKAGES)
 
 
@@ -370,10 +371,11 @@ def python_zip(dest: Path, regions: list[dict]) -> str:
         index = []
         for r in regions:
             # Keyed by region id like the manifest: two regions' outlines may share a file name.
-            outline = f"outline/{r['id']}{Path(r['outline']).suffix}"
+            rid = safe_name(r["id"], label="region id")
+            outline = f"outline/{rid}{Path(r['outline']).suffix}"
             _put(z, f"data/{outline}", (ROOT / r["outline"]).read_bytes())
-            _put(z, f"data/world/{r['id']}.json", (ROOT / r["manifest"]).read_bytes())
-            index.append({**_public(r), "manifest": f"world/{r['id']}.json", "outline": outline})
+            _put(z, f"data/world/{rid}.json", (ROOT / r["manifest"]).read_bytes())
+            index.append({**_public(r), "manifest": f"world/{rid}.json", "outline": outline})
         _put(z, "data/regions.json", json.dumps({"regions": index}).encode())
     digest = hashlib.sha256(tmp.read_bytes()).hexdigest()[:12]
     name = f"realms-{digest}.zip"
@@ -479,9 +481,10 @@ def add_fog(out: Path, manifest: dict) -> None:
     """The mist outside the region's baked block, and the pan limits it covers (sea_fog.py)."""
     from sea_fog import fog_image
 
-    name = f"fog-{manifest['region']['id']}.webp"
+    rid = safe_name(manifest["region"]["id"], label="region id")
+    name = f"fog-{rid}.webp"
     image, limits, corners = fog_image(manifest["bounds"])
-    (out / name).write_bytes(image)
+    safe_join(out, name).write_bytes(image)
     manifest["fog"] = {"image": name, "coordinates": corners, "limits": limits}
 
 
