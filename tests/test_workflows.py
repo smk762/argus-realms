@@ -127,9 +127,15 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
         "base trust roots must be staged into RUNNER_TEMP and cleaned before PR checkout"
     )
     stage_run = stage_step["run"]
+    rm_cmd = f"rm -rf {base_path}"
+    assert rm_cmd in stage_run
+    rm_at = stage_run.index(rm_cmd)
     for root_file in ("argus-ci-release-signers", "policy", "pins.lock"):
-        assert f'cp {base_path}/.bolt/{root_file} "$RUNNER_TEMP/bolt-trust/{root_file}"' in stage_run
-    assert f"rm -rf {base_path}" in stage_run
+        cp_cmd = f'cp {base_path}/.bolt/{root_file} "$RUNNER_TEMP/bolt-trust/{root_file}"'
+        assert cp_cmd in stage_run
+        assert stage_run.index(cp_cmd) < rm_at, (
+            "trust roots must be copied into RUNNER_TEMP before the base checkout is removed"
+        )
 
     verify_step = next((s for s in steps if "git bolt verify pins" in (s.get("run") or "")), None)
     assert verify_step is not None
