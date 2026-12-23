@@ -49,6 +49,18 @@ def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
             build.check_not_found(bad)
 
 
+def test_the_404_page_links_its_own_stylesheet_from_the_root():
+    """dh-tokens.css is variables only, so a 404 page with just that renders as browser defaults on white. Pages serves
+    the page at any depth, so the link is root-relative: a relative one 404s under /a/b."""
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    link = '<link rel="stylesheet" href="/not-found.css">'
+    assert link in page and (ROOT / "arena" / "src" / "not-found.css").is_file()
+    build.check_not_found(page)
+    for bad in (page.replace(link, ""), page.replace(link, '<link rel="stylesheet" href="not-found.css">')):
+        with pytest.raises(SystemExit, match="not-found.css"):
+            build.check_not_found(bad)
+
+
 def test_not_found_checks_accept_valid_attribute_syntax_variants():
     """rel=canonical and the robots meta are valid with single quotes, no quotes, any case, or reordered attributes.
     A literal rel="canonical" / name="robots" match misses those, so a canonical 404 would ship, or a valid noindex

@@ -7,6 +7,11 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 
 ## [Unreleased]
 
+### Fixed
+
+- The arena's 404 page is styled: it linked only the shared tokens, which are variables, so it rendered as browser
+  defaults on white.
+
 ### Changed
 
 - CI uses argus-ci v1.4.0 (suite rules, suite check, Pages deploy); `arena/scripts/vendor_agentify.py` hashes with `argus_cortex.hashing.sha256_file`.
