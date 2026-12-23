@@ -331,7 +331,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/imageName
-        value: {db}
+        value: {json.dumps(db)}
   # The substituted tag is an image id or digest, and make k8s-up / CI load it before apply.
   # IfNotPresent matches that immutable ref. Always would make kind/k3d ignore the loaded image.
   - target:

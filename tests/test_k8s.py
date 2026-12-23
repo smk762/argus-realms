@@ -3,6 +3,7 @@ runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
 import argparse
 import copy
+import json
 import posixpath
 import re
 import subprocess
@@ -181,6 +182,14 @@ def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
     assert pinned["resources"] == ["../../deploy/k8s/overlays/dev"]
     assert pinned["images"] == [{"name": "atlas-realms", "newTag": "0123456789ab"}]
     assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
+
+
+def test_the_pinned_db_image_stays_a_yaml_string_when_the_ref_has_yaml_syntax():
+    """A db ref with YAML-significant characters must still load as the image string, not a comment or another type."""
+    db = "atlas-realms-db:18.1-deadbeef # not-a-comment"
+    pinned = yaml.safe_load(k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", db))
+    patch = yaml.safe_load(pinned["patches"][0]["patch"])
+    assert patch[0]["value"] == db
 
 
 def _policy_key(meta: dict) -> str:
@@ -395,7 +404,7 @@ def test_the_db_image_tag_starts_with_its_postgres_version(tmp_path, monkeypatch
     assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path, app="")) == 0
     db = tags[k8s.DB_IMAGE]
     assert db.rpartition(":")[2].startswith(k8s.postgres_version() + "-"), db
-    assert f"value: {db}" in (tmp_path / "kustomization.yaml").read_text()
+    assert f"value: {json.dumps(db)}" in (tmp_path / "kustomization.yaml").read_text()
 
 
 def test_the_operator_is_pinned_by_version_and_digest():
