@@ -58,5 +58,6 @@ not the test. Add a row with every new check; a rule no check fully covers stays
 | A Python dependency installed from a floating range | `tests/test_lockfile.py::test_uv_lock_pins_every_direct_dependency`, `::test_install_uses_the_lock` |
 | A script or stylesheet from a CDN without its SRI hash, on any page | `tests/test_build_static.py::test_every_off_origin_script_or_stylesheet_has_sri` |
 | An argus-ci pin that isn't a signed release, or a third-party action whose code isn't what was locked for its SHA | CI `pins` job (`git bolt verify pins`: `.bolt/policy`, `.bolt/pins.lock`, `.bolt/argus-ci-release-signers`) |
+| A PR approving its own action-pin trust roots | CI `pins` job (stages base-branch `.bolt/` into `$RUNNER_TEMP/bolt-trust` before PR checkout); `tests/test_workflows.py::test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests`; `.github/CODEOWNERS` (`/.bolt/`) |
 | A solo game whose id (its only key: no route checks the address) can be guessed | `tests/test_api.py::test_a_session_id_is_an_unguessable_bearer_key` |
 | A tile URL from the sea mask's remote TileJSON opened as anything but https (urllib also reads `file://`) | `tests/test_sea_mask.py::test_a_tile_url_from_the_tilejson_must_be_https` |

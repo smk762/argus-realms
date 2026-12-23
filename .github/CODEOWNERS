@@ -3,3 +3,6 @@
 # not in these files.
 /AGENTS.md @smk762
 /.cursor/rules/agent-coding-packs.mdc @smk762
+
+# Supply-chain pin trust roots: signer keys, policy, and action lockfile need owner review.
+/.bolt/ @smk762
