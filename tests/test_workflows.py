@@ -125,6 +125,18 @@ def _assert_verify_step_uses_only_staged_trust_roots(verify_run: str) -> None:
     ], f"unexpected commands or flags in verify step:\n{verify_run}"
 
 
+def bolt_codeowners_line_names_owner(line: str) -> bool:
+    """A `/.bolt/` CODEOWNERS rule counts only when an @owner token follows the path."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return False
+    # An inline comment is not an owner: `/.bolt/ # @someone` leaves the path unowned.
+    parts = stripped.split("#", 1)[0].split()
+    if not parts or not parts[0].startswith("/.bolt/"):
+        return False
+    return any(token.startswith("@") and len(token) > 1 for token in parts[1:])
+
+
 def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
     """A PR must not approve its own action digests or signer keys, nor hijack the base checkout via a symlink."""
     steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
@@ -160,16 +172,24 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
         "base trust roots must be staged into RUNNER_TEMP and cleaned before PR checkout"
     )
     stage_run = stage_step["run"]
+    rm_cmd = f"rm -rf {base_path}"
+    assert rm_cmd in stage_run
+    rm_at = stage_run.index(rm_cmd)
     for root_file in ("argus-ci-release-signers", "policy", "pins.lock"):
-        assert f'cp {base_path}/.bolt/{root_file} "$RUNNER_TEMP/bolt-trust/{root_file}"' in stage_run
-    assert f"rm -rf {base_path}" in stage_run
+        cp_cmd = f'cp {base_path}/.bolt/{root_file} "$RUNNER_TEMP/bolt-trust/{root_file}"'
+        assert cp_cmd in stage_run
+        assert stage_run.index(cp_cmd) < rm_at, (
+            "trust roots must be copied into RUNNER_TEMP before the base checkout is removed"
+        )
 
     verify_step = next((s for s in steps if "git bolt verify pins" in (s.get("run") or "")), None)
     assert verify_step is not None
     _assert_verify_step_uses_only_staged_trust_roots(verify_step["run"])
 
     codeowners = (WORKFLOWS.parent / "CODEOWNERS").read_text()
-    assert any(line.strip().startswith("/.bolt/") for line in codeowners.splitlines())
+    assert any(bolt_codeowners_line_names_owner(line) for line in codeowners.splitlines()), (
+        "changes to .bolt/ must name a CODEOWNERS owner (@user or @org/team)"
+    )
 
 
 _VALID_VERIFY_RUN = (
