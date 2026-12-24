@@ -92,6 +92,18 @@ def test_the_post_deploy_check_fails_when_there_is_no_tile_to_check(tmp_path, fi
         ]
 
 
+def bolt_codeowners_line_names_owner(line: str) -> bool:
+    """A `/.bolt/` CODEOWNERS rule counts only when an @owner token follows the path."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return False
+    # An inline comment is not an owner: `/.bolt/ # @someone` leaves the path unowned.
+    parts = stripped.split("#", 1)[0].split()
+    if not parts or not parts[0].startswith("/.bolt/"):
+        return False
+    return any(token.startswith("@") and len(token) > 1 for token in parts[1:])
+
+
 def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
     """A PR must not approve its own action digests or signer keys, nor hijack the base checkout via a symlink."""
     steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
@@ -140,4 +152,6 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
     assert '--lockfile "$RUNNER_TEMP/bolt-trust/pins.lock"' in verify_run
 
     codeowners = (WORKFLOWS.parent / "CODEOWNERS").read_text()
-    assert any(line.strip().startswith("/.bolt/") for line in codeowners.splitlines())
+    assert any(bolt_codeowners_line_names_owner(line) for line in codeowners.splitlines()), (
+        "changes to .bolt/ must name a CODEOWNERS owner (@user or @org/team)"
+    )
