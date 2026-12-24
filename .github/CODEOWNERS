@@ -2,7 +2,20 @@
 # Credential and merge authority stay on the audit API (house-rules / agent-flow),
 # not in these files.
 /AGENTS.md @smk762
+/CLAUDE.md @smk762
+/.cursor/rules/ @smk762
 /.cursor/rules/agent-coding-packs.mdc @smk762
 
 # Supply-chain pin trust roots: signer keys, policy, and action lockfile need owner review.
 /.bolt/ @smk762
+
+# The review gate itself, and the workflows, which deploy the demo.
+/.github/ @smk762
+/.github/CODEOWNERS @smk762
+
+# The list of what enforces each rule.
+/INVARIANTS.md @smk762
+
+# The release's notes, and the tile set a deploy uses.
+/scripts/release_notes.py @smk762
+/scripts/tiles_release.py @smk762

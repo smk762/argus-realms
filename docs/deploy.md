@@ -77,7 +77,7 @@ Atlas publishes the argus-atlas docs at `/docs/`, and "How it was made" links ea
 
 ## 6. Build and deploy
 
-`.github/workflows/pages.yml` deploys both sites to staging (the `dev.*.pages.dev` previews) from every `dev` commit that passes CI, and to production from a `v*` release tag. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
+`.github/workflows/pages.yml` deploys both sites to staging (the `dev.*.pages.dev` previews) from every `dev` commit that passes CI, and to production from a `v*` release tag. It needs the `cloudflare-pages` environment's secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
 
 **Publishing a tile set** (after a bake, on a machine with `var/maps/`):
 ```bash
