@@ -13,6 +13,7 @@ bake plans do. A region must be one of arena/regions.json's: the shared world pl
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -617,7 +618,8 @@ def worker_pods(region: str) -> list[str]:
     return pods
 
 
-def cmd_smoke(a: argparse.Namespace) -> int:
+def smoke_game(a: argparse.Namespace) -> None:
+    """The API is healthy, every region ticks, an order is applied, and a killed worker's region resumes."""
     regions = read_regions(a.overlay)
     first = regions[0]
     pf = subprocess.Popen(
@@ -676,10 +678,16 @@ def cmd_smoke(a: argparse.Namespace) -> int:
         pf.terminate()
         pf.wait(timeout=10)
 
+
+def cmd_smoke(a: argparse.Namespace) -> int:
     app_image = kubectl(
         "-n", NAMESPACE, "get", "deployment", "realms-api", "-o", "jsonpath={.spec.template.spec.containers[0].image}"
     )  # fmt: skip
-    netpol_refuses_strangers(app_image)
+    # Alongside the game: the stranger's probe retries for ~100 s, and neither check touches what the other uses.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        netpol = pool.submit(netpol_refuses_strangers, app_image)
+        smoke_game(a)
+        netpol.result()  # raises the probe's own failure
     print("smoke test passed")
     return 0
 
