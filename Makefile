@@ -148,7 +148,7 @@ k8s-deploy:  ## Apply var/k8s/ to the current kubectl context (images already lo
 	$(UV) run --no-sync python scripts/k8s.py deploy
 
 k8s-smoke:  ## Smoke test the deployed stack: health, ticking, an order, a worker killed mid-game, NetworkPolicy
-	$(UV) run --no-sync python scripts/k8s.py smoke
+	$(UV) run --no-sync python -u scripts/k8s.py smoke
 
 k8s-down:  ## Remove the k3d cluster, and the database with it
 	k3d cluster delete $(K8S_CLUSTER)
