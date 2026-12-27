@@ -317,7 +317,7 @@ The Dragonhound shared layer is copied from `site/vendor/dh` at build time (one 
 The strip's label suffix reads "runs in your browser" instead of the default "recorded output": `data-dh-label="browser"`
 on `<html>` picks it (dh-shared 1.2.4; the pasted strip carries both suffixes and `dh-strip.css` shows one), so the
 strip is pasted unedited and `build.py` checks it exactly. The strip (dh-shared 1.2.14) lists Lightbox, Studio, Atlas,
-Cull, Realms, Safelight, Assay, Sightline, Mask, Quarry, Proof and vramstoker; below 800 px its links scroll sideways and
+Cull, Realms, Safelight, Assay, Sightline, Mask, Quarry, Proof, vramstoker and Retina; below 912 px its links scroll sideways and
 `dh-theme.js` brings Realms into view. Reduced motion: camera moves don't animate and CSS transitions are off under
 `prefers-reduced-motion`.
 
