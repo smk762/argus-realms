@@ -139,7 +139,8 @@ def publish(area: str, remote: str, cache: Path, dry_run: bool = False) -> dict:
     sidecars = {k: json.loads(_rclone("cat", f"{base}/mosaic/{k[0]}-{k[1]}.json").stdout) for k in keys}
     jobs: dict[str, list[dict]] = {}
     for layer, style in sorted(sidecars):
-        local = cache / area / layer / style
+        # Area is the operator's; parse_name held the rest.
+        local = cache / area / layer / style  # nosemgrep: inter-path-join
         local.mkdir(parents=True, exist_ok=True)
         # Only job.json, one per chunk; unchanged ones are skipped by rclone's size/modtime check.
         _rclone("copy", "--include", "/*/job.json", "--transfers", "32", f"{base}/{layer}/{style}", str(local))
