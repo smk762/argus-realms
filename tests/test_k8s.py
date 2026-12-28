@@ -696,3 +696,37 @@ def test_every_database_client_verifies_the_servers_certificate():
             # Only the certificate: the Secret holds the CA's key too.
             assert sources == [{"secret": {"name": "realms-db-ca", "items": [{"key": "ca.crt", "path": file}]}}]
     assert clients == 2 + 2 * len(k8s.read_regions())  # the API, the migrate job, each worker and its init container
+
+
+def _smoke_failure_text(exc: BaseException) -> str:
+    """The operator-visible text of a smoke failure, including grouped or chained causes."""
+    parts = [str(exc)]
+    if isinstance(exc, BaseExceptionGroup):
+        parts.extend(_smoke_failure_text(e) for e in exc.exceptions)
+    if exc.__cause__ is not None:
+        parts.append(_smoke_failure_text(exc.__cause__))
+    elif exc.__context__ is not None and not exc.__suppress_context__:
+        parts.append(_smoke_failure_text(exc.__context__))
+    return "\n".join(parts)
+
+
+def test_smoke_reports_the_netpol_probe_when_the_game_check_also_fails(monkeypatch):
+    """cmd_smoke runs the game and the network-policy probe together. If the game check raises, the probe's
+    failure must still be retrieved and reported: otherwise the operator only sees the game error, and the
+    ~100 s probe's result is discarded."""
+    monkeypatch.setattr(k8s, "kubectl", lambda *a, **k: "atlas-realms:smoke")
+
+    def game(_a):
+        raise SystemExit("FAILED: game check")
+
+    def netpol(_image):
+        raise SystemExit("FAILED: netpol probe")
+
+    monkeypatch.setattr(k8s, "smoke_game", game)
+    monkeypatch.setattr(k8s, "netpol_refuses_strangers", netpol)
+
+    with pytest.raises(BaseException) as caught:
+        k8s.cmd_smoke(argparse.Namespace(port=18110, overlay=k8s.OVERLAY))
+    text = _smoke_failure_text(caught.value)
+    assert "game check" in text
+    assert "netpol probe" in text

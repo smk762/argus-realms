@@ -686,8 +686,25 @@ def cmd_smoke(a: argparse.Namespace) -> int:
     # Alongside the game: the stranger's probe retries for ~100 s, and neither check touches what the other uses.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         netpol = pool.submit(netpol_refuses_strangers, app_image)
-        smoke_game(a)
-        netpol.result()  # raises the probe's own failure
+        game_error: BaseException | None = None
+        try:
+            smoke_game(a)
+        except (Exception, SystemExit) as e:
+            game_error = e
+        netpol_error: BaseException | None = None
+        try:
+            netpol.result()  # raises the probe's own failure
+        except (Exception, SystemExit) as e:
+            netpol_error = e
+        if game_error is not None and netpol_error is not None:
+            raise BaseExceptionGroup(
+                "smoke test failed: the game check and the network-policy probe",
+                [game_error, netpol_error],
+            )
+        if game_error is not None:
+            raise game_error
+        if netpol_error is not None:
+            raise netpol_error
     print("smoke test passed")
     return 0
 
