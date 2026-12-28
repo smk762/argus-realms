@@ -1,5 +1,7 @@
 """scripts/tiles_release.py: what goes into the public archive, and what a build refuses."""
 
+import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -92,6 +94,44 @@ def test_fetch_marks_a_set_that_is_already_there_only_when_it_is_the_published_o
     changed.write_bytes(published)
     tr.fetch(AREAS, tiles, lock, tmp_path / "cache")
     assert [m.read_text().strip() for m in marks] == [record["tag"]] * len(AREAS)
+
+
+def test_a_missing_area_directory_does_not_leave_earlier_areas_marked(tmp_path):
+    """fetch unpacks then marks. An archive missing a later area must not leave the earlier ones marked."""
+    assert len(AREAS) >= 2
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    archive = cache / "tiles-partial.tar"
+    with tarfile.open(archive, "w") as tar:
+        src = tmp_path / "manifest.json"
+        src.write_text("{}")
+        tar.add(src, arcname=f"{AREAS[0]}/manifest.json")
+    record = {
+        "tag": "tiles-partial",
+        "asset": archive.name,
+        "sha256": tr._sha256(archive),
+        "bytes": archive.stat().st_size,
+        "areas": AREAS,
+    }
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps(record))
+    tiles = tmp_path / "restored"
+    with pytest.raises(FileNotFoundError):
+        tr.fetch(AREAS, tiles, lock, cache)
+    assert list(tiles.rglob(".fetched")) == []
+
+
+def test_a_failed_mark_write_does_not_leave_earlier_areas_marked(tmp_path):
+    """A later .fetched path that cannot be written must roll back marks already written."""
+    assert len(AREAS) >= 2
+    tiles = tmp_path / "tiles"
+    for area in AREAS:
+        (tiles / area).mkdir(parents=True)
+    (tiles / AREAS[1] / ".fetched").mkdir()
+    record = {"tag": "tiles-partial", "areas": AREAS}
+    with pytest.raises(OSError):
+        tr._mark(record, tiles)
+    assert not (tiles / AREAS[0] / ".fetched").exists()
 
 
 def test_a_changed_archive_is_refused(tmp_path):
@@ -225,6 +265,49 @@ def test_a_listed_but_unpainted_style_is_refused_with_or_without_the_placeholder
         tr.check_arena(_arena(tmp_path / "arena", placeholder=placeholder, extra="unpainted"))
 
 
+def test_the_hasher_is_an_append_only_sink():
+    """A seek-and-rewrite must not change the digest: tarfile would otherwise hash header patches twice."""
+    h = tr._Hasher()
+    assert h.seekable() is False
+    assert h.write(b"abc") == 3
+    with pytest.raises(io.UnsupportedOperation):
+        h.seek(0)
+    h.writelines([b"de", b"f"])
+    assert h.tell() == 6
+    assert h.sha.hexdigest() == hashlib.sha256(b"abcdef").hexdigest()
+    assert h.size == 6
+
+
+def test_the_hasher_is_a_non_seekable_sink_and_matches_the_bytes_written():
+    payload = b"tile-bytes" * 100
+    sink = tr._Hasher()
+    assert sink.seekable() is False
+    with pytest.raises(Exception, match="seek|Unsupported"):
+        sink.seek(0)
+    assert sink.write(payload) == len(payload)
+    sink.writelines([b"abc", memoryview(b"de")])
+    assert sink.tell() == len(payload) + 5
+    digest = sink.sha.hexdigest()
+    again = tr._Hasher()
+    again.write(payload + b"abcde")
+    assert again.sha.hexdigest() == digest
+    assert again.size == sink.size
+
+
+def test_an_area_name_cannot_leave_the_tiles_directory(tmp_path):
+    """The lock's `areas` list is the way in: fetch joins each name onto the tiles directory."""
+    archive, record, lock = _packed(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    record["areas"] = [*record["areas"], "../outside"]
+    lock.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="area"):
+        tr.fetch(AREAS, tmp_path / "restored", lock, archive.parent)
+    assert not (outside / ".fetched").exists()
+    with pytest.raises(ValueError, match="area"):
+        tr._write_archive(["../outside"], tmp_path / "in", io.BytesIO())
+
+
 def test_a_tile_set_tag_is_never_the_version(tmp_path):
     raw = tomllib.loads((tr.ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["version"]["raw-options"]
 
@@ -239,3 +322,29 @@ def test_a_tile_set_tag_is_never_the_version(tmp_path):
     git("commit", "-q", "--allow-empty", "-m", "tiles")
     git("tag", "tiles-92459a0f79b0")
     assert git(*raw["git_describe_command"][1:]).startswith("v0.1.0-1-g")
+
+
+@pytest.mark.parametrize("asset", ["../tiles.tar", "/abs/tiles.tar", "a/tiles.tar", "..", "", ".hidden.tar", 7])
+def test_an_asset_name_cannot_leave_the_cache(tmp_path, monkeypatch, asset):
+    archive, record, lock = _packed(tmp_path)
+    lock.write_text(json.dumps({**record, "asset": asset}))
+    monkeypatch.setattr(tr.urllib.request, "urlopen", lambda *a, **k: pytest.fail("downloaded"))
+    with pytest.raises(SystemExit, match="not a plain file name"):
+        tr.fetch(AREAS, tmp_path / "restored", lock, archive.parent)
+
+
+def test_mark_rollback_restores_preexisting_markers_and_unlinks_new_ones(tmp_path):
+    tiles = tmp_path / "tiles"
+    for name in ("a", "b", "c"):
+        (tiles / name).mkdir(parents=True)
+    existing = tiles / "a" / ".fetched"
+    existing.write_text("old-tag\n")
+    # Making the third area's marker a directory triggers a real OSError partway through _mark.
+    (tiles / "c" / ".fetched").mkdir()
+
+    with pytest.raises(OSError):
+        tr._mark({"tag": "new-tag", "areas": ["a", "b", "c"]}, tiles)
+
+    assert existing.read_text() == "old-tag\n"
+    assert not (tiles / "b" / ".fetched").exists()
+    assert (tiles / "c" / ".fetched").is_dir()

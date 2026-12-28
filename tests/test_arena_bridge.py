@@ -1,6 +1,7 @@
 """The browser arena's in-process API (arena/py/arena_bridge.py) under CPython. The Pyodide side is checked against
 this by arena/test/parity.test.mjs."""
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -159,6 +160,158 @@ def test_a_save_cannot_run_code(arena, tmp_path):
     assert e.value.status == 422 and not marker.exists()
 
 
+def test_design_treats_a_localstorage_save_as_untrusted():
+    """The save blob is writable by any script on the origin: DESIGN and bridge must validate a raw JSON envelope first
+    and never unpickle untrusted bytes."""
+    text = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "Pickle only ever reads the player's own save from their own origin" not in text
+    assert "not a trust boundary" not in text
+    assert "_SaveUnpickler" not in text
+    bridge = (ROOT / "arena" / "py" / "arena_bridge.py").read_text()
+    assert _unsafe_load_sites(bridge) == []
+    assert "_SaveUnpickler" not in bridge
+
+
+# Modules whose loaders run code or build objects from bytes. A substring test misses `from pickle import loads`,
+# `import _pickle` or `__import__("pickle")`; the import machinery is what has to be checked.
+UNSAFE_LOADERS = {"pickle", "_pickle", "cPickle", "shelve", "marshal", "dill"}
+UNSAFE_ATTRS = {"Unpickler", "Pickler"}
+
+
+def _unsafe_load_sites(source: str) -> list[str]:
+    """Each place `source` imports an unsafe loader module, names one of its loaders, or imports one dynamically."""
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            hits += [f"import {a.name}" for a in node.names if a.name.split(".")[0] in UNSAFE_LOADERS]
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and node.module.split(".")[0] in UNSAFE_LOADERS:
+                hits.append(f"from {node.module} import ...")
+            loader_aliases = [a.name for a in node.names if a.name.split(".")[0] in UNSAFE_LOADERS]
+            for alias in loader_aliases:
+                hits.append(f"from {'.' * node.level}{node.module or ''} import {alias}")
+            if node.level > 0 and not loader_aliases:
+                hits.append(f"from {'.' * node.level}{node.module or ''} import ...")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in UNSAFE_ATTRS or (isinstance(node.value, ast.Name) and node.value.id in UNSAFE_LOADERS):
+                hits.append(f"{getattr(node.value, 'id', '?')}.{node.attr}")
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in {"__import__", "import_module"}:
+                arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+                if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+                    hits.append(f"{name}(<dynamic>)")
+                elif arg.value.split(".")[0] in UNSAFE_LOADERS:
+                    hits.append(f"{name}({arg.value!r})")
+    return hits
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import pickle\n",
+        "import pickle as p\n",
+        "import _pickle\n",
+        "import cPickle as cp\n",
+        "from pickle import loads\nloads(b)\n",
+        "from marshal import loads\n",
+        "from . import pickle\n",
+        "from .. import marshal\n",
+        "from . import helper\n",
+        "import shelve\n",
+        "import dill.loads\n",
+        "x = pickle.loads(b)\n",
+        "u = pickle.Unpickler(f)\n",
+        "m = __import__('pickle')\n",
+        "m = __import__(var)\n",
+        "m = importlib.import_module('_pickle')\n",
+        "m = importlib.import_module(name)\n",
+        "m = importlib.import_module(name='pickle')\n",
+        "m = importlib.import_module(name=mod)\n",
+    ],
+)
+def test_pickle_guard_flags_every_import_form(source):
+    assert _unsafe_load_sites(source), source
+
+
+def test_pickle_guard_passes_json_only_code():
+    assert (
+        _unsafe_load_sites("import json\nimport importlib\nx = json.loads(b)\nm = importlib.import_module('json')\n")
+        == []
+    )
+
+
+def test_restore_validates_raw_envelope_before_payload_and_blocks_atlas_realms_gadgets(arena, monkeypatch):
+    import base64
+    import zlib
+
+    from atlas_realms.rules.dice import Dice
+
+    called = []
+    orig_init = Dice.__init__
+
+    def tracked_init(self, seed: bytes) -> None:
+        called.append(seed)
+        orig_init(self, seed)
+
+    monkeypatch.setattr(Dice, "__init__", tracked_init)
+
+    class _Gadget:
+        def __reduce__(self):
+            return (Dice, (b"attacker-controlled",))
+
+    import pickle
+
+    # Craft an untrusted localStorage["arena-save"] pickle naming an allowed atlas_realms class, even with a bogus
+    # format version and build hash. Entering via the worker's handle({"op": "restore", ...}) route must reject it
+    # before any constructor runs.
+    gadget_blob = base64.b64encode(
+        zlib.compress(pickle.dumps({"v": 999, "build": "wrong-build", "session": _Gadget()}))
+    ).decode()
+    target = Arena(REGIONS)
+    resp = json.loads(target.handle(json.dumps({"op": "restore", "blob": gadget_blob, "now": 0.0})))
+    assert resp["status"] == 422
+    assert called == []
+
+    # Envelope checks (version, build hash, region) must run on the raw envelope before touching payload bytes.
+    for env in (
+        {"v": 999, "build": target.build, "region": "cook-strait"},
+        {"v": 4, "build": "other-build", "region": "cook-strait"},
+        {"v": 4, "build": target.build, "region": "atlantis"},
+    ):
+        raw_env = json.dumps(env).encode() + b"\nnot-valid-zlib"
+        bad_env_blob = base64.b64encode(raw_env).decode()
+        r = json.loads(target.handle(json.dumps({"op": "restore", "blob": bad_env_blob, "now": 0.0})))
+        assert r["status"] == 409
+
+
+def test_save_restore_roundtrips_battles_history_and_orders():
+    a = Arena(REGIONS)
+    a.call(
+        "POST",
+        "/api/solo",
+        {"name": "Patron", "unit_class": "tank", "tick_every": 0.25, "subscriber": True, "seed": SEED},
+        now=0.0,
+    )
+    a.call("POST", "/api/solo/local/looks", {"shield": "gold"}, now=0.0)
+    st0 = a.call("GET", "/api/solo/local/state", now=0.0)
+    bots = [u for u in st0["units"] if u["user_id"] != st0["you"]]
+    a.call("POST", "/api/solo/local/orders", {"kind": "move", "payload": {"to": bots[0]["hex"]}}, now=0.0)
+    a.call("GET", "/api/solo/local/state", now=20.0)  # 120 ticks: battles, captures, events, order results
+    a.call("POST", "/api/solo/local/orders", {"kind": "shield", "payload": {"on": True}}, now=20.0)  # pending order
+    assert a.session.battles and a.session.events and a.session.results and a.session._pending
+
+    resp = json.loads(a.handle(json.dumps({"op": "save"})))
+    assert resp["status"] == 200
+    b = Arena(REGIONS)
+    restored = json.loads(b.handle(json.dumps({"op": "restore", "blob": resp["body"]["blob"], "now": 20.0})))
+    assert restored["status"] == 200
+    assert b.call("GET", "/api/solo/local/state", now=30.0) == a.call("GET", "/api/solo/local/state", now=30.0)
+    assert b.call("GET", "/api/solo/local/report?since=0", now=30.0) == a.call(
+        "GET", "/api/solo/local/report?since=0", now=30.0
+    )
+
+
 def test_a_shield_restore_that_is_refused_still_loads_the_game(arena):
     from atlas_realms.solo import MAX_PENDING
 
@@ -215,19 +368,41 @@ def test_a_region_path_outside_the_root_is_refused(tmp_path, key):
     assert load_regions(index, root)[0].outline == (root / "x.json").resolve()
     for outside in ("../x.json", str(tmp_path / "x.json")):
         index.write_text(json.dumps({"regions": [{**region, key: outside}]}))
-        with pytest.raises(ValueError, match="outside"):
+        with pytest.raises(ValueError) as caught:
             load_regions(index, root)
+        assert str(caught.value) == f"regions: {outside!r} is outside {root}"
 
 
 @pytest.mark.parametrize("key", ["manifest", "outline"])
 @pytest.mark.parametrize("rel", [".", "", "x.json\\..\\..\\x.json"])
 def test_a_region_path_that_safe_join_refuses_is_refused(tmp_path, key, rel):
-    """`.` and `` resolve to the root, which `_under` used to accept; a backslash is a Windows separator."""
+    """`.` and `` resolve to the root, which `_under` used to accept.
+
+    `x.json\\..\\..\\x.json` is a traversal once `\\` is a `/`. On POSIX the un-normalised string is one filename
+    inside the root; a file of that name must still be refused, with the path as it was written.
+    """
     root = tmp_path / "data"
     root.mkdir()
     (root / "x.json").write_text("{}")
+    literal = root / rel
+    if rel == "x.json\\..\\..\\x.json" and literal.parent == root:
+        literal.write_text("{}")
     region = {"id": "x", "title": "X", "manifest": "x.json", "outline": "x.json", "spawns": [[1, 2]]}
     index = root / "regions.json"
     index.write_text(json.dumps({"regions": [{**region, key: rel}]}))
-    with pytest.raises(ValueError, match="outside"):
+    with pytest.raises(ValueError) as caught:
         load_regions(index, root)
+    assert str(caught.value) == f"regions: {rel!r} is outside {root}"
+
+
+def test_a_backslash_in_a_region_path_is_a_slash_before_the_containment_check(tmp_path):
+    """`sub\\x.json` is not a filename and not a refusal: `load_regions` normalises `\\` to `/` first."""
+    root = tmp_path / "data"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "x.json").write_text('{"ok": true}')
+    region = {"id": "x", "title": "X", "manifest": "sub\\x.json", "outline": "sub\\x.json", "spawns": [[1, 2]]}
+    index = root / "regions.json"
+    index.write_text(json.dumps({"regions": [region]}))
+    loaded = load_regions(index, root)
+    assert loaded[0].outline == (root / "sub" / "x.json").resolve()
+    assert loaded[0].manifest == {"ok": True}

@@ -10,6 +10,7 @@ published asset is never replaced. The release is public: a patron-only style is
 
 import argparse
 import hashlib
+import io
 import json
 import shutil
 import sys
@@ -19,6 +20,8 @@ import urllib.request
 from io import BytesIO
 from pathlib import Path
 from typing import IO
+
+from argus_cortex.fs import safe_join, safe_name
 
 ROOT = Path(__file__).resolve().parent.parent
 TILES = ROOT / "var" / "tiles-areas"
@@ -42,6 +45,11 @@ def require_regions(areas: list[str]) -> None:
         sys.exit(f"arena regions with no tiles in this set: {', '.join(missing)}")
 
 
+def _area_dir(tiles: Path, area: str) -> Path:
+    """`tiles / area` only when `area` is one safe path segment, so a lock or CLI name cannot leave `tiles`."""
+    return safe_join(tiles, safe_name(area, label="area"))
+
+
 def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
     """The areas' public tiles as a tar that is the same, byte for byte, for the same tiles."""
     with tarfile.open(fileobj=f, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -52,7 +60,7 @@ def _write_archive(areas: list[str], tiles: Path, f: IO[bytes]) -> None:
             tar.addfile(info, BytesIO(data))
 
         for area in sorted(areas):
-            src = tiles / area
+            src = _area_dir(tiles, area)
             if not (src / "manifest.json").exists():
                 sys.exit(f"{src}/manifest.json not found: export the area's tiles first (make tiles)")
             manifest = json.loads((src / "manifest.json").read_text())
@@ -94,20 +102,41 @@ def _matches(archive: Path, record: dict) -> bool:
     return archive.stat().st_size == record["bytes"] and _sha256(archive) == record["sha256"]
 
 
-class _Hasher(BytesIO):
-    """A file that keeps only the sha256 of what is written to it."""
+class _Hasher(io.RawIOBase):
+    """A non-seekable, write-only sink that keeps only the sha256 of what is written to it.
+
+    tarfile and similar writers must not seek back: a rewrite would otherwise be hashed twice and the
+    digest would not match the archive bytes.
+    """
 
     def __init__(self) -> None:
-        super().__init__()
         self.sha, self.size = hashlib.sha256(), 0
 
-    def write(self, data: bytes) -> int:
-        self.sha.update(data)
-        self.size += len(data)
-        return len(data)
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        view = memoryview(data)
+        self.sha.update(view)
+        n = view.nbytes
+        self.size += n
+        return n
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
 
     def tell(self) -> int:
         return self.size
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, *_args: object, **_kwargs: object) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def flush(self) -> None:
+        return None
 
 
 def _is_locked_set(record: dict, tiles: Path) -> bool:
@@ -121,8 +150,26 @@ def _is_locked_set(record: dict, tiles: Path) -> bool:
 
 
 def _mark(record: dict, tiles: Path) -> None:
-    for area in record["areas"]:
-        (tiles / area / ".fetched").write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+    paths = [_area_dir(tiles, area) / ".fetched" for area in record["areas"]]
+    missing = [p.parent for p in paths if not p.parent.is_dir()]
+    if missing:  # fail before any write, so a missing area cannot leave the earlier ones marked
+        raise FileNotFoundError(missing[0])
+    previous: list[tuple[Path, bytes | None]] = []
+    try:
+        for path in paths:
+            prior = path.read_bytes() if path.exists() else None
+            previous.append((path, prior))
+            path.write_text(record["tag"] + "\n")  # `make preview` leaves a marked set alone
+    except OSError:
+        for path, prior in reversed(previous):
+            try:
+                if prior is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(prior)
+            except OSError:
+                pass
+        raise
 
 
 def unpack(archive: Path, record: dict, tiles: Path) -> None:
@@ -136,11 +183,16 @@ def unpack(archive: Path, record: dict, tiles: Path) -> None:
 
 def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     record = json.loads(lock.read_text())
+    asset = record["asset"]
+    try:  # it names a file in the cache, and nothing outside it
+        safe_name(asset, label="asset")
+    except ValueError:
+        sys.exit(f"{lock.name}: asset {asset!r} is not a plain file name")
     missing = sorted(set(areas) - set(record["areas"]))
     if missing:
         sys.exit(f"{lock.name} has no tiles for: {', '.join(missing)}")
     require_regions(record["areas"])
-    there = [a for a in record["areas"] if (tiles / a).exists()]
+    there = [a for a in record["areas"] if _area_dir(tiles, a).exists()]
     if there and _is_locked_set(record, tiles):  # copied from another machine, or fetched before sets were marked
         _mark(record, tiles)
         print(f"{tiles} already holds {record['tag']}: marked as fetched")
@@ -148,7 +200,7 @@ def fetch(areas: list[str], tiles: Path, lock: Path, cache: Path) -> None:
     if there:  # never mix two sets
         sys.exit(f"{tiles} already holds {', '.join(there)}: move it aside first")
     cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / record["asset"]
+    archive = cache / asset
     if not archive.exists():
         url = f"{RELEASES}/{record['tag']}/{record['asset']}"
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):  # urllib also opens file:, ftp: and data:

@@ -13,6 +13,7 @@ bake plans do. A region must be one of arena/regions.json's: the shared world pl
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -33,6 +34,10 @@ OVERLAY = ROOT / "deploy" / "k8s" / "overlays" / "dev"
 PINNED = ROOT / "var" / "k8s"
 NAMESPACE = "realms"
 APP_IMAGE, DB_IMAGE = "atlas-realms", "atlas-realms-db"
+# Versioned tag `pin` substitutes (kustomize `images` matches APP_IMAGE). Not a digest: the image id
+# exists only at deploy. Always, not IfNotPresent: a node that already has this tag must still pull,
+# or a rollout can run a stale tick worker while the migrate job runs another build.
+APP_PLACEHOLDER_TAG = "0.0.0-placeholder"
 
 # The CloudNativePG operator, pinned by version and by the manifest's sha256, so a re-tagged release can't change what
 # is applied. Bump both together (and the `Database` fields used in regions.yaml if the CRD changes).
@@ -110,8 +115,8 @@ spec:
       # Until the migrate job has migrated and seeded this region's database.
       initContainers:
         - name: wait-for-region
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: $app_image
+          imagePullPolicy: Always
           command: ["python", "-m", "atlas_realms.regions", "wait", "$region", "--timeout", "900"]
           env:
             - name: ATLAS_REALMS_DSN
@@ -144,8 +149,8 @@ spec:
               readOnly: true
       containers:
         - name: tick
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: $app_image
+          imagePullPolicy: Always
           command:
             - python
             - -m
@@ -243,7 +248,9 @@ def render(regions: list[str]) -> str:
     docs = [string.Template(CONFIGMAP).substitute(regions=",".join(regions))]
     for r in regions:
         docs.append(string.Template(DATABASE).substitute(region=r, db=db_name(r), extensions=exts))
-        docs.append(string.Template(WORKER).substitute(region=r))
+        docs.append(
+            string.Template(WORKER).substitute(region=r, app_image=f"{APP_IMAGE}:{APP_PLACEHOLDER_TAG}")
+        )
     return HEADER + "---\n".join(docs)
 
 
@@ -286,7 +293,10 @@ def image_tag(image: str, prefix: str = "") -> str:
 
 def image_name(ref: str) -> str:
     """The reference without its tag or digest: `ghcr.io/smk762/argus-realms:0.3.0` -> `ghcr.io/smk762/argus-realms`."""
-    return ref.split("@", 1)[0] if "@" in ref else ref.rpartition(":")[0]
+    name = ref.split("@", 1)[0]
+    slash = name.rfind("/")
+    colon = name.rfind(":")
+    return name[:colon] if colon > slash else name
 
 
 def image_ref(ref: str) -> tuple[str, str]:
@@ -322,7 +332,21 @@ patches:
     patch: |-
       - op: replace
         path: /spec/imageName
-        value: {db}
+        value: {json.dumps(db)}
+  # The substituted tag is an image id or digest, and make k8s-up / CI load it before apply.
+  # IfNotPresent matches that immutable ref. Always would make kind/k3d ignore the loaded image.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      labelSelector: app.kubernetes.io/name=realms-tick
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/imagePullPolicy
+        value: IfNotPresent
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
 """
 
 
@@ -594,7 +618,8 @@ def worker_pods(region: str) -> list[str]:
     return pods
 
 
-def cmd_smoke(a: argparse.Namespace) -> int:
+def smoke_game(a: argparse.Namespace) -> None:
+    """The API is healthy, every region ticks, an order is applied, and a killed worker's region resumes."""
     regions = read_regions(a.overlay)
     first = regions[0]
     pf = subprocess.Popen(
@@ -653,10 +678,16 @@ def cmd_smoke(a: argparse.Namespace) -> int:
         pf.terminate()
         pf.wait(timeout=10)
 
+
+def cmd_smoke(a: argparse.Namespace) -> int:
     app_image = kubectl(
         "-n", NAMESPACE, "get", "deployment", "realms-api", "-o", "jsonpath={.spec.template.spec.containers[0].image}"
     )  # fmt: skip
-    netpol_refuses_strangers(app_image)
+    # Alongside the game: the stranger's probe retries for ~100 s, and neither check touches what the other uses.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        netpol = pool.submit(netpol_refuses_strangers, app_image)
+        smoke_game(a)
+        netpol.result()  # raises the probe's own failure
     print("smoke test passed")
     return 0
 

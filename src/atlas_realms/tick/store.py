@@ -52,7 +52,7 @@ def load_world(conn: psycopg.Connection, t: Tunables = DEFAULT) -> tuple[World, 
         "SELECT id, user_id, hex::text, hp, path::text[], progress, mode, attack_bonus, defence_bonus, "
         "arrival_tick, respawn_deadline, order_seq, unit_class, class_changed_tick, battles_since_class, kills, veteran, "
         "shield_hp, shield_ready, shield_used, shield_day, shield_from, shield_to, pursue, hunting, hunt_used, hunt_day "
-        "FROM units WHERE user_id IS NOT NULL"
+        "FROM units WHERE user_id IS NOT NULL AND user_id IN (SELECT id FROM users WHERE deleted_at IS NULL)"
     ):
         (
             uid,
@@ -128,12 +128,20 @@ def load_world(conn: psycopg.Connection, t: Tunables = DEFAULT) -> tuple[World, 
             "u.nemesis_tick FROM users u LEFT JOIN clan_members m ON m.user_id = u.id WHERE u.deleted_at IS NULL"
         )
     }
+    for hex_ in hexes.values():
+        if hex_.owner_id is not None and hex_.owner_id not in users:
+            hex_.owner_id = None
+            hex_.is_user_capital = False
+        if hex_.flip_user_id is not None and hex_.flip_user_id not in users:
+            hex_.flip_user_id = None
+            hex_.flip_progress = 0
     ready = {(z, x, y) for z, x, y in conn.execute("SELECT z, x, y FROM chunks WHERE ready")}
     orders = [
         Order(id=oid, user_id=user, kind=kind, payload=payload, seq=oid)
         for oid, user, kind, payload in conn.execute(
             "SELECT id, user_id, kind, payload FROM orders WHERE applied_tick IS NULL ORDER BY submitted_at, id"
         )
+        if user in users
     ]
     contracts = {
         row[0]: Contract(*row) for row in conn.execute(f"SELECT id, {_CONTRACT_COLS} FROM contracts ORDER BY id")

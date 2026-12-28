@@ -12,10 +12,12 @@ import math
 from fractions import Fraction
 
 import h3
+import pytest
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from atlas_realms.rules.classes import CLASSES
+from atlas_realms.rules.combat import Outcome
 from atlas_realms.rules.tunables import DEFAULT, Tunables
 from atlas_realms.tick.engine import MODES, SERVICES, TickOutput, garrison_max, over_price, run_tick
 from atlas_realms.tick.world import Contract, Hex, Order, Unit, User, World
@@ -340,16 +342,46 @@ def check_tick(before: World, out: TickOutput, t: Tunables, orders: list[Order] 
             working[c.bot] = working.get(c.bot, 0) + 1
     assert all(n == 1 for n in working.values()), "a bot is on two jobs at once"
 
-    # Battles are logged with a result that matches the world.
+    # Battles are logged between two players, with a result that adds up and a loser who is down.
     for b in out.battles:
         assert b.hex in w.hexes and b.attacker_unit in w.units and b.shield_absorbed >= 0
+        r = b.result
+        assert r.seed == b.seed.hex()
+        assert b.defender_user != w.units[b.attacker_unit].user_id
+        assert 0 <= r.attacker_hp_after <= r.attacker.hp and 0 <= r.defender_hp_after <= r.defender.hp
+        assert (r.outcome is Outcome.ATTACKER_WON) == (r.defender_hp_after == 0)
+        assert (r.outcome is Outcome.DEFENDER_WON) == (r.attacker_hp_after == 0)
+        loser = {Outcome.ATTACKER_WON: b.defender_unit, Outcome.DEFENDER_WON: b.attacker_unit}.get(r.outcome)
+        if loser is not None and t.respawn_timeout:  # with no timeout it is back on the map the same tick
+            assert not w.units[loser].on_map, f"unit {loser} lost a battle and is still standing"
 
 
+def test_the_tick_check_refuses_a_battle_log_that_does_not_match():
+    near = sorted(h3.grid_ring(CENTRE, 1))[0]
+    world = World(
+        tick=0,
+        hexes={c: Hex(h3=c, zone="land") for c in (CENTRE, near)},
+        units={
+            1: Unit(id=1, user_id=1, hex=CENTRE, hp=100, path=[near], progress=40.0),
+            2: Unit(id=2, user_id=2, hex=near, hp=1),
+        },
+        users={1: User(id=1), 2: User(id=2)},
+    )
+    out = run_tick(world, [], b"property-secret", DEFAULT)
+    check_tick(world, out, DEFAULT)
+    (battle,) = out.battles
+    other = Outcome.BOTH_WOUNDED if battle.result.outcome is not Outcome.BOTH_WOUNDED else Outcome.ATTACKER_WON
+    battle.result = battle.result.model_copy(update={"outcome": other})
+    with pytest.raises(AssertionError):
+        check_tick(world, out, DEFAULT)
+
+
+# fmt: off
 @given(world=worlds(), t=st.sampled_from(TUNABLES), data=st.data())
 # An offer too big to be a float, with a confirmed price: the price check once raised instead of answering.
-@example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1), 2: User(id=2, bot=True)}), t=DEFAULT, data=[Order(id=1, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": 1e308, "max_price": 1}, seq=1), Order(id=2, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": "9" * 4300, "max_price": 1}, seq=2)])  # fmt: skip
+@example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1), 2: User(id=2, bot=True)}), t=DEFAULT, data=[Order(id=1, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": 1e308, "max_price": 1}, seq=1), Order(id=2, user_id=1, kind="hire", payload={"bot": 2, "kind": "guard", "offer": "9" * 4300, "max_price": 1}, seq=2)])
 # `true` where a player's or a clan's number belongs: it found player 1 and was then kept as the contract's bot.
-@example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1, bot=True, clan_id=1), 2: User(id=2, subscriber=True, treasury=400_000)}), t=DEFAULT, data=[Order(id=1, user_id=2, kind="hire", payload={"bot": True, "kind": "guard"}, seq=1), Order(id=2, user_id=2, kind="nemesis", payload={"clan": True}, seq=2)])  # fmt: skip
+@example(world=World(tick=0, hexes={CENTRE: Hex(h3=CENTRE, zone="land")}, units={1: Unit(id=1, user_id=1, hex=CENTRE, hp=100), 2: Unit(id=2, user_id=2, hex=CENTRE, hp=100)}, users={1: User(id=1, bot=True, clan_id=1), 2: User(id=2, subscriber=True, treasury=400_000)}), t=DEFAULT, data=[Order(id=1, user_id=2, kind="hire", payload={"bot": True, "kind": "guard"}, seq=1), Order(id=2, user_id=2, kind="nemesis", payload={"clan": True}, seq=2)])
 def test_a_tick_takes_any_orders_and_keeps_the_books(world, t, data):
     orders = data if isinstance(data, list) else data.draw(order_batches(world), label="orders")
     untouched = copy.deepcopy(world)
@@ -361,6 +393,7 @@ def test_a_tick_takes_any_orders_and_keeps_the_books(world, t, data):
         nxt = run_tick(out.world, [], b"property-secret", t)
         check_tick(out.world, nxt, t)
         out = nxt
+# fmt: on
 
 
 @given(world=worlds(), t=st.sampled_from(TUNABLES), data=st.data())
@@ -402,7 +435,8 @@ def priced(draw) -> tuple[int, int | float]:
 @given(priced())
 @example((12_400, 12.4))
 @example((12_340, 12.3))
-@example((int(1.2e308), 1e305))  # a limit whose double is past any float: once taken for no limit at all
+@example((int(1.2e308), 1e305))  # a limit whose milli-coins doubled exceed float max: once taken for no limit at all
+@example((int(1.2e308), 1.8e305))  # a limit whose product with 1000 overflows to inf, covering the infinite branch
 def test_the_confirmed_price_check_is_exact_for_a_price_of_any_size(case):
     """`over_price` refuses exactly when the price is more than half a milli-coin over the limit, where the limit is
     the confirmed coins times 1000 as a float computes it (so 12.4 covers 12400). Checked in exact fractions."""

@@ -86,7 +86,7 @@ static-build:  ## Build dist/static from the tiles already in var/tiles-areas (a
 	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
 sea-masks: static  ## Remake data/masks (where painted sea may show) from the OpenFreeMap ocean, then rebuild dist/static
-	$(foreach a,$(AREAS),$(UV) run scripts/sea_mask.py --tiles dist/static/tiles --area $(a) --out data/masks &&) true
+	$(foreach a,$(AREAS),$(UV) run --no-sync scripts/sea_mask.py --tiles dist/static/tiles --area $(a) --out data/masks &&) true
 	$(UV) run --no-sync python scripts/build_static.py --tiles var/tiles-areas --out dist/static --areas "$(AREAS) $(REMOTE_AREAS)"
 
 # Needs Cook Strait only: exported from its bake every time, except that a downloaded set (make tiles-fetch) is served as
@@ -148,7 +148,7 @@ k8s-deploy:  ## Apply var/k8s/ to the current kubectl context (images already lo
 	$(UV) run --no-sync python scripts/k8s.py deploy
 
 k8s-smoke:  ## Smoke test the deployed stack: health, ticking, an order, a worker killed mid-game, NetworkPolicy
-	$(UV) run --no-sync python scripts/k8s.py smoke
+	$(UV) run --no-sync python -u scripts/k8s.py smoke
 
 k8s-down:  ## Remove the k3d cluster, and the database with it
 	k3d cluster delete $(K8S_CLUSTER)

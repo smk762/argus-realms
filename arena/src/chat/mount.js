@@ -1,7 +1,7 @@
 // Boots the vendored agent runtime (runtime/, cognizant-ai-labs/agentic-web, Apache-2.0) into the arena's chat panel.
 // app.js imports this only when the player opens the chat, so a player who never does loads none of it and sends
 // nothing anywhere. Adapted from the agentify-website skill's templates/site.js.
-import { reviewDetails } from "./actions.js";
+import { discardReview, reviewDetails } from "./actions.js";
 
 const HERE = new URL("./", import.meta.url).href;
 
@@ -55,6 +55,7 @@ export async function review(items) {
     const content = await dialogContent(items[0]);
     if (content.refusal) throw new Error(content.refusal);
     const ok = await new Promise((resolve) => openDialog(content, resolve));
+    if (!ok) discardReview(items[0].action, items[0].arguments);
     document.getElementById("ns-input")?.focus();
     return ok;
   }

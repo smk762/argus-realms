@@ -77,7 +77,7 @@ Atlas publishes the argus-atlas docs at `/docs/`, and "How it was made" links ea
 
 ## 6. Build and deploy
 
-`.github/workflows/pages.yml` deploys both sites from every `dev` commit that passes CI. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
+`.github/workflows/pages.yml` deploys both sites to staging (the `dev.*.pages.dev` previews) from every `dev` commit that passes CI, and to production from a `v*` release tag. It needs the `cloudflare-pages` environment's secrets `CLOUDFLARE_API_TOKEN` (Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`, and a published tile set. It refuses tiles that don't match `data/tiles.lock.json`, tiles from another argus-atlas commit than `sync.json`, and an arena with any region or style unpainted.
 
 **Publishing a tile set** (after a bake, on a machine with `var/maps/`):
 ```bash
@@ -145,9 +145,11 @@ make k8s-down    # remove the cluster, and the database with it
 ```
 
 `make k8s-images` tags each image with its own image id (`atlas-realms:<12 hex>`) and writes `var/k8s/`, an overlay
-that pins those tags. The committed manifests only hold the placeholders `atlas-realms:unpinned` and
-`atlas-realms-db:unpinned`, so applying `overlays/dev` directly fails to pull. That is deliberate: nothing runs a
-floating tag. To run a release instead of this checkout, `make k8s-up APP_REF=ghcr.io/smk762/argus-realms:0.3.0` pulls
+that pins those tags. The committed base manifests only hold the placeholders `atlas-realms:unpinned` and
+`atlas-realms-db:unpinned`. Tick workers (`regions.yaml`) use the versioned tag `atlas-realms:0.0.0-placeholder`
+with `imagePullPolicy: Always`, so a node that already has that tag still pulls; the pin overlay substitutes the
+image id and sets `IfNotPresent`, which matches that immutable ref once it has been loaded. Applying `overlays/dev`
+directly fails to pull. That is deliberate: nothing runs a floating tag. To run a release instead of this checkout, `make k8s-up APP_REF=ghcr.io/smk762/argus-realms:0.3.0` pulls
 the app image that the release workflow published and builds only the Postgres one. CloudNativePG itself is pinned by version and by the sha256 of its release manifest (`scripts/k8s.py`).
 
 ### Why one worker per region

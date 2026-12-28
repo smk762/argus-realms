@@ -62,8 +62,8 @@ spec:
       # Until the migrate job has migrated and seeded this region's database.
       initContainers:
         - name: wait-for-region
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: atlas-realms:0.0.0-placeholder
+          imagePullPolicy: Always
           command: ["python", "-m", "atlas_realms.regions", "wait", "cook-strait", "--timeout", "900"]
           env:
             - name: ATLAS_REALMS_DSN
@@ -96,8 +96,8 @@ spec:
               readOnly: true
       containers:
         - name: tick
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: atlas-realms:0.0.0-placeholder
+          imagePullPolicy: Always
           command:
             - python
             - -m
@@ -225,8 +225,8 @@ spec:
       # Until the migrate job has migrated and seeded this region's database.
       initContainers:
         - name: wait-for-region
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: atlas-realms:0.0.0-placeholder
+          imagePullPolicy: Always
           command: ["python", "-m", "atlas_realms.regions", "wait", "iceland", "--timeout", "900"]
           env:
             - name: ATLAS_REALMS_DSN
@@ -259,8 +259,8 @@ spec:
               readOnly: true
       containers:
         - name: tick
-          image: atlas-realms:unpinned
-          imagePullPolicy: IfNotPresent
+          image: atlas-realms:0.0.0-placeholder
+          imagePullPolicy: Always
           command:
             - python
             - -m

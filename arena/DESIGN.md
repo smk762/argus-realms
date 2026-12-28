@@ -62,17 +62,22 @@ drand is only for the shared world. The solo session's battle secret is the game
 ticks is the same game.
 
 Finding: the server's game state was already deterministic for a given secret, independent of `PYTHONHASHSEED`
-(checked over 300 ticks with four hash seeds); only the pickled save bytes vary with set ordering, and nothing
-compares those.
+(checked over 300 ticks with four hash seeds).
 
 ## Save state
 
-`Arena.save()` pickles the whole `Session` (minus its lock), zlib-compresses and base64-encodes it, tagged with a save
-format version and a hash of the `atlas_realms` sources. The client stores it in `localStorage["arena-save"]` every 3 s
-of play and when the tab is hidden (about 16 KB after 600 ticks); every access is in try/catch, and if storage is off or full the player is told once
-that the game ends with the tab. A save from another rules build is refused (409) and the player starts a new game,
-because unpickling old dataclasses into changed code is unsafe; a JSON save format can replace this once the rules
-settle. Pickle only ever reads the player's own save from their own origin.
+The save blob is untrusted: any script on the origin can write `localStorage["arena-save"]`. `Arena.save()` does not
+use `pickle`. It writes a small uncompressed JSON envelope (`{"v", "build", "region"}`) followed by `\n` and the
+zlib-compressed JSON snapshot of `Session` (minus its lock), all base64-encoded. The client stores it in
+`localStorage["arena-save"]` every 3 s of play and when the tab is hidden; every access is in try/catch, and if storage
+is off or full the player is told once that the game ends with the tab.
+
+`Arena.restore()` parses and validates the raw JSON envelope (format version, `atlas_realms` rules-build hash, and
+region) first, before decompressing or parsing the session payload. A save from another format version, another rules
+build, or a missing map is refused (409) at the envelope check. Only after the envelope passes is the payload
+decompressed (with a bounded output cap) and schema-validated as JSON data into `Session`; any malformed, mismatched,
+or non-JSON blob is refused (422). When `restore()` refuses a save (409 or 422), the client clears `arena-save` and
+opens a fresh game.
 
 The "When away" setting survives a closed tab: as the page hides, the client records what it would have done; on the
 next load `restore(..., away="pause")` keeps the closed time out of the game, and `away="shield"` raises the shield
@@ -311,8 +316,8 @@ The Dragonhound shared layer is copied from `site/vendor/dh` at build time (one 
 `.dh-shared.json`); `<html data-dh-site="realms">` marks Realms current, and the build fails if the pasted strip drifts.
 The strip's label suffix reads "runs in your browser" instead of the default "recorded output": `data-dh-label="browser"`
 on `<html>` picks it (dh-shared 1.2.4; the pasted strip carries both suffixes and `dh-strip.css` shows one), so the
-strip is pasted unedited and `build.py` checks it exactly. The strip (dh-shared 1.2.11) lists Lightbox, Studio, Atlas,
-Cull, Realms, Safelight, Assay, Sightline, Mask, Quarry, Proof and Iris; below 800 px its links scroll sideways and
+strip is pasted unedited and `build.py` checks it exactly. The strip (dh-shared 1.2.14) lists Lightbox, Studio, Atlas,
+Cull, Realms, Safelight, Assay, Sightline, Mask, Quarry, Proof, vramstoker and Retina; below 912 px its links scroll sideways and
 `dh-theme.js` brings Realms into view. Reduced motion: camera moves don't animate and CSS transitions are off under
 `prefers-reduced-motion`.
 
@@ -346,6 +351,9 @@ agentify-website skill's runtime (cognizant-ai-labs/agentic-web, Apache-2.0), ve
   only. A name resolves only on an exact match, otherwise the reply lists the nearest names.
 - **CSP.** `connect-src` gains the panel's providers; `style-src` gains one hash, for the runtime's injected `<style>`.
   No third-party script: any script on the origin can read the key.
+- **The key.** The vendored runtime keeps profiles in `localStorage["nsweb-byok-profiles-v1"]` and the tab's setup in
+  `sessionStorage`. The panel says so before the first message. Persistence is the runtime's default; there is no
+  memory-only mode in this copy, and the vendored files are never edited.
 
 Later phases: standing multi-tick plans with a visible "current orders" line, the council of advisors, and publishing
 the network (`agent-manifest.json`, `.well-known/`) for other agent sites.

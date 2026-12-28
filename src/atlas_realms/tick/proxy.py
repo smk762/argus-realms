@@ -18,6 +18,7 @@ from atlas_realms.tick.beacon import RELAYS
 PORT = 8112
 MAX_HEAD = 4096
 MAX_TUNNEL = 15.0  # seconds a tunnel may live, busy or not: one beacon request takes at most `tick.beacon.TOTAL`
+MAX_PENDING = 256 * 1024  # bytes queued for one peer; a full buffer stops reading the other side
 
 
 def relay_hosts() -> frozenset[str]:
@@ -126,7 +127,7 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
 
     def watch(sock: socket.socket) -> None:
         events = selectors.EVENT_WRITE if pending[sock] else 0
-        if sock not in closed:
+        if sock not in closed and len(pending[pair[sock]]) < MAX_PENDING:
             events |= selectors.EVENT_READ
         _interest(sel, sock, events, interest)
 
@@ -177,6 +178,7 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
                         dest = pair[sock]
                         pending[dest].extend(data)
                         watch(dest)
+                        watch(sock)
                 if mask & selectors.EVENT_WRITE and pending[sock]:
                     try:
                         sent = sock.send(pending[sock])
@@ -188,6 +190,7 @@ def _tunnel(client: socket.socket, upstream: socket.socket) -> None:
                         return
                     del pending[sock][:sent]
                     watch(sock)
+                    watch(pair[sock])
                     if not half_close(sock):
                         return
 

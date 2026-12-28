@@ -11,13 +11,17 @@ export function headersExit(server, ms = 5000) {
       fn(value);
     };
     const timer = setTimeout(() => {
+      server.kill();
       finish(fail, new Error("serve.mjs kept running instead of rejecting a bad _headers file"));
     }, ms);
     let out = "";
     server.on("close", (code) => finish(ok, code));
     server.stdout.on("data", (d) => {
       out += d;
-      if (out.includes("arena:")) finish(fail, new Error("serve.mjs accepted a bad _headers file and started listening"));
+      if (out.includes("arena:")) {
+        server.kill();
+        finish(fail, new Error("serve.mjs accepted a bad _headers file and started listening"));
+      }
     });
   });
 }

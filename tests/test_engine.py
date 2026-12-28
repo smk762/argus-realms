@@ -648,7 +648,55 @@ def test_hunt_mode_chases_the_nemesis_for_an_hour_a_day():
     out = step(out.world, n=58)
     assert out.world.units[1].hunting
     out = step(out.world)  # the hour is up
-    assert not out.world.units[1].hunting and out.world.units[1].hunt_used == 60
+    u = out.world.units[1]
+    assert not u.hunting and u.hunt_used == 60
+    assert u.pursue is None and u.path == []
+
+
+def test_the_daily_hunt_budget_stops_the_chase():
+    w = make_world(spawn=None, radius=8)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 7))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt], n=60)
+    assert out.world.units[1].hunting and out.world.units[1].pursue == 2
+    out = step(out.world)
+    u = out.world.units[1]
+    assert not u.hunting and u.hunt_used == 60
+    assert u.pursue is None and u.path == []
+    before = u.hex
+    out = step(out.world)
+    assert out.world.units[1].hex == before and out.world.units[1].pursue is None
+
+
+def test_ending_a_hunt_stops_the_chase():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt])
+    assert out.world.units[1].pursue == 2 and out.world.units[1].path
+    off = Order(id=111, user_id=1, kind="hunt", payload={"on": False}, seq=111)
+    out = step(out.world, [off])
+    u = out.world.units[1]
+    assert not u.hunting and u.pursue is None and u.path == []
+    out = step(out.world)
+    assert out.world.units[1].hex == CENTRE and out.world.units[1].pursue is None
+
+
+def test_clearing_the_nemesis_stops_the_hunt_chase():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    hunt = Order(id=110, user_id=1, kind="hunt", payload={"on": True}, seq=110)
+    out = step(w, [hunt])
+    clear = Order(id=112, user_id=1, kind="nemesis", payload={}, seq=112)
+    out = step(out.world, [clear])
+    u = out.world.units[1]
+    assert not u.hunting and u.pursue is None and u.path == []
 
 
 def test_pursuing_a_unit_on_your_own_hex_waits_for_it_to_move():
@@ -794,6 +842,24 @@ def test_buying_a_bots_city_pays_its_purse_and_moves_the_city():
     assert step(
         out.world, [Order(id=131, user_id=1, kind="buy_city", payload={"hex": RING1[2]}, seq=131)]
     ).order_results == {131: "not a bot's city"}
+
+
+def test_buying_a_bots_city_clears_its_capital_flag():
+    """A bought city is ordinary land: the buyer does not inherit capital income, garrison or defence."""
+    from atlas_realms.tick.engine import garrison_max, hex_income_per_hour
+
+    w = services_world()
+    city = w.hexes[RING1[2]]
+    city.owner_id, city.owner_since_tick, city.garrison_hp = 2, 0, 30
+    city.is_user_capital = True
+    out = step(w, [Order(id=130, user_id=1, kind="buy_city", payload={"hex": RING1[2]}, seq=130)])
+    assert out.order_results == {130: "ok"}
+    h = out.world.hexes[RING1[2]]
+    assert h.owner_id == 1 and h.is_user_capital is False
+    assert hex_income_per_hour(h, out.world.tick) == hex_income_per_hour(
+        Hex(h3=h.h3, zone=h.zone, tier=h.tier, owner_id=1, owner_since_tick=h.owner_since_tick), out.world.tick
+    )
+    assert garrison_max(h) == DEFAULT.city_garrison_hp
 
 
 def test_a_paid_order_never_charges_more_than_the_price_the_player_confirmed():

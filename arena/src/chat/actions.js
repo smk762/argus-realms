@@ -459,9 +459,15 @@ export function registerActions(actions) {
   for (const a of ACTIONS) actions.register(a);
 }
 
+// The player said no: the price they were shown pays for nothing.
+export function discardReview(action, args) {
+  confirmed.delete(callKey(action, args));
+}
+
 // What the confirmation dialog shows for a coin-spending action, read from the player's own view (mount.js). A call
 // that can't go through returns {refusal}, and no dialog opens.
 export async function reviewDetails(action, args) {
+  discardReview(action, args); // a new review starts over: a refused or failed one leaves no price behind
   const st = await state();
   const names = namesOf(st);
   const me = st.players.find((p) => p.id === st.you);

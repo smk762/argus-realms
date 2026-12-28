@@ -1,16 +1,23 @@
 """tests/test_k8s.py: _spelled collapses a leading double slash the way a server routes it."""
 
-from pathlib import Path
+import posixpath
+import re
+from urllib.parse import unquote
 
-# Load only _spelled: importing test_k8s pulls yaml and the cluster helpers.
-_SRC = Path(__file__).with_name("test_k8s.py").read_text()
-_START = _SRC.index("def _spelled")
-_END = _SRC.index("\ndef test_the_liveness_check_catches_health_by_any_probe")
-_NS: dict = {}
-exec("from urllib.parse import unquote\nimport posixpath\nimport re\n" + _SRC[_START:_END], _NS)  # noqa: S102
-_spelled = _NS["_spelled"]
+
+def _spelled(text: str) -> str:
+    """The text as a server would route it: percent-decoded once, lower-cased, slashes and dot-segments collapsed."""
+    text = unquote(text)
+    # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
+    return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
 
 def test_spelled_collapses_a_leading_double_slash():
     assert _spelled("//health") == "/health"
     assert _spelled("/%2Fhealth") == "/health"
+
+
+def test_spelled_decodes_percent_encoding_only_once():
+    """A second decode would turn /%252e%252e/healthz into /healthz; a server routes the once-decoded path."""
+    assert _spelled("/%252e%252e/healthz") == "/%2e%2e/healthz"
+    assert _spelled("/%252Fhealth") == "/%2fhealth"

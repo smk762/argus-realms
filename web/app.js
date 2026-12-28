@@ -238,6 +238,7 @@ function draw(st) {
   const features = [];
   for (const [id, f] of hexes) {
     const h = byHex.get(id);
+    if (!h) continue; // the state and the loaded geometry disagree: leave that hex off, and draw the rest
     const props = { ...f.properties, playable: h.playable, owner: h.owner };
     if (h.owner) props.color = colorOf(h.owner);
     features.push({ ...f, properties: props });
@@ -249,7 +250,7 @@ function draw(st) {
   const names = new Map(st.players.map((p) => [p.id, p.name]));
   const looks = new Map(st.players.map((p) => [p.id, p.shield_look]));
   const points = [];
-  for (const u of st.units.filter((u) => u.on_map)) {
+  for (const u of st.units.filter((u) => u.on_map && centreOf(u.hex))) {
     const i = stacks.get(u.hex) || 0;
     stacks.set(u.hex, i + 1);
     const [lng, lat] = centreOf(u.hex);
@@ -274,8 +275,9 @@ function draw(st) {
   map.getSource("you").setData({ type: "FeatureCollection", features: points.filter((p) => p.properties.you) });
 
   const me = st.units.find((u) => u.user_id === st.you);
-  const route = me && me.on_map && me.path.length
-    ? [{ type: "Feature", geometry: { type: "LineString", coordinates: [me.hex, ...me.path].map(centreOf) } }]
+  const line = me && me.on_map && me.path.length ? [me.hex, ...me.path].map(centreOf).filter(Boolean) : [];
+  const route = line.length > 1
+    ? [{ type: "Feature", geometry: { type: "LineString", coordinates: line } }]
     : [];
   map.getSource("route").setData({ type: "FeatureCollection", features: route });
 }
@@ -926,7 +928,7 @@ function updatePlayer(st) {
   if (!popup || popupUser == null || !st) return false;
   const p = st.players.find((q) => q.id === popupUser);
   const u = st.units.find((q) => q.user_id === popupUser);
-  if (!p || !u || !u.on_map) { popup.remove(); return false; }
+  if (!p || !u || !u.on_map || !centreOf(u.hex)) { popup.remove(); return false; }
   const you = p.id === st.you;
   const el = document.createElement("div");
   el.innerHTML = `<div class="row"><strong></strong><span class="tag"></span></div><div class="small blurb"></div>
@@ -1064,6 +1066,7 @@ function hexMenu(h3, point, force) {
   if (!st) return null;
   const me = myUnit(), names = new Map(st.players.map((p) => [p.id, p.name]));
   const hex = st.hexes.find((h) => h.h3 === h3);
+  if (!hex) return null;
   const here = st.units.filter((u) => u.on_map && u.hex === h3 && u.user_id !== st.you);
   const city = st.cities.find((c) => c.h3 === h3);
   const enemyCity = hex.owner && hex.owner !== st.you;

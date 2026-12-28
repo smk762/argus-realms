@@ -20,6 +20,13 @@ def _csp() -> dict[str, list[str]]:
     return {d.split()[0]: d.split()[1:] for d in line.split(": ", 1)[1].split("; ")}
 
 
+def test_design_names_where_the_chat_key_is_stored():
+    text = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "nsweb-byok-profiles-v1" in text
+    assert "localStorage" in text
+    assert "any script on the origin can read the key" in text
+
+
 def test_the_vendored_runtime_is_its_pin():
     assert vendor_agentify.problems() == []
     pin = json.loads(vendor_agentify.PIN.read_text())

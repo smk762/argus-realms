@@ -15,13 +15,21 @@ async function readVersions(bucket, area) {
 }
 
 /** The published version of one archive (`<layer>-<style>`), or null when the area's manifest names none. One R2 read
- * per isolate, area and minute, whatever the client asks for. */
+ * per isolate, area and minute, whatever the client asks for. A failed read is not kept and rejects, so this request
+ * never falls back to a versionless cache key and the next request tries the manifest again. */
 export async function publishedVersion(bucket, area, archive, now = Date.now()) {
   let entry = published.get(area);
   if (!entry || now - entry.at >= VERSIONS_TTL) {
-    // A manifest that can't be read counts as naming no version, for the same minute, so failures aren't a way to
-    // make every request read R2.
-    entry = { at: now, versions: readVersions(bucket, area).catch(() => new Map()) };
+    // Don't cache a failed read as "no versions" for the TTL, and don't resolve to null for this request either:
+    // both drop `v` from the cache key, reading from and writing to the bare-URL entry. Forget it and propagate
+    // so the caller does not touch the edge cache and the next request reads the manifest again.
+    entry = {
+      at: now,
+      versions: readVersions(bucket, area).catch((err) => {
+        if (published.get(area) === entry) published.delete(area);
+        throw err;
+      }),
+    };
     published.set(area, entry);
   }
   return (await entry.versions).get(archive) ?? null;
@@ -34,6 +42,6 @@ export function cacheUrl(url, version = null) {
   const v = u.searchParams.get("v");
   u.search = "";
   u.hash = "";
-  if (v !== null && v === version) u.searchParams.set("v", v);
+  if (v !== null && version !== null && v === String(version)) u.searchParams.set("v", v);
   return u.toString();
 }

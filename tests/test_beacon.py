@@ -19,6 +19,7 @@ def test_a_round_is_kept_only_when_its_signature_verifies():
     assert rb.verified(Beacon(ROUND, SIGNATURE))
     assert not rb.verified(Beacon(ROUND + 1, SIGNATURE))
     assert not rb.verified(Beacon(0, SIGNATURE))
+    assert not rb.verified(Beacon(2**64, SIGNATURE))  # does not fit the eight bytes that are signed
     forged = SIGNATURE[:-1] + bytes([SIGNATURE[-1] ^ 0x01])
     assert not rb.verified(Beacon(ROUND, forged))
     assert not rb.verified(Beacon(ROUND, SIGNATURE + b"\x00"))

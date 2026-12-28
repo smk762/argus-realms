@@ -7,6 +7,38 @@ Notable changes to `atlas-realms`: the Realms arena (https://realms.dragonhound.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+### Security
+
+- **An arena save is plain JSON**, checked field by field. It was a Python pickle behind a restricted loader. **A game
+  saved by an earlier version starts over.**
+- The tick worker's proxy stops reading one side while the other is slow, so a stalled peer can't use up its memory.
+- The local solo API's answers are not cached or sent on as a `Referer`: the game's id in the URL is all it takes to
+  play it.
+
+### Fixed
+
+- The shared world's tick worker (`--loop`) keeps trying when the database is down as it starts, where it exited. After
+  a failed tick it rolls back, so one bad statement no longer fails every tick after it.
+- A bought city is never the buyer's capital.
+- A unit that stops hunting stops following its target too.
+- A deleted player's units, cities and claims no longer load into the world.
+- The tile Worker reads the manifest again after a failed read. For up to a minute it served every archive as if it had
+  no published version.
+- In the arena chat, saying no to a purchase forgets its price.
+- A place name whose geometry is malformed is skipped. It could stop every region's names from loading.
+- Both game pages skip a hex that the game state and the map geometry disagree about, instead of failing on every
+  update.
+- In the shared world's web page, hidden panels stay hidden: its own `display` rules showed them anyway.
+- The arena's 404 page is styled: it linked only the shared tokens, which are variables, so it rendered as browser
+  defaults on white.
+
+### Changed
+
+- The shared bar links to vramstoker, which was Iris (dh-shared 1.2.14).
+- CI uses argus-ci v1.4.0 (suite rules, suite check, Pages deploy); `arena/scripts/vendor_agentify.py` hashes with `argus_cortex.hashing.sha256_file`.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

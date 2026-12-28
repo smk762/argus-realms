@@ -42,14 +42,31 @@ def test_solo_session_flow(client):
     assert client.post(f"/api/solo/{sid}/control", json={"paused": True}).json()["paused"] is True
 
 
-def test_a_session_id_is_an_unguessable_bearer_key(client):
-    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits."""
-    import base64
+def test_a_session_id_is_an_unguessable_bearer_key(client, monkeypatch):
+    """No route binds a game to an address (phones move, NATs share), so the sid is the key: 128 random bits.
 
-    sids = {client.post("/api/solo", json={}).json()["id"] for _ in range(2)}
-    assert len(sids) == 2
+    The solo API is local-only (`make preview`) and carries the unrevocable capability in `/api/solo/{sid}/...`;
+    any proxy must scrub those paths from logs, and responses set `Referrer-Policy: no-referrer` and `no-store`.
+    """
+    import base64
+    import secrets
+
+    # Length and uniqueness can't show randomness (a padded counter passes both), so check the source too.
+    issued, real = [], secrets.token_urlsafe
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda n: issued.append(real(n)) or issued[-1])
+    created = [client.post("/api/solo", json={}) for _ in range(2)]
+    sids = {r.json()["id"] for r in created}
+    assert len(sids) == 2 and sids == set(issued)
+    for r in created:
+        assert r.headers.get("referrer-policy") == "no-referrer"
+        assert r.headers.get("cache-control") == "no-store"
     for sid in sids:
         assert len(base64.urlsafe_b64decode(sid + "=" * (-len(sid) % 4))) * 8 >= 128
+        st = client.get(f"/api/solo/{sid}/state")
+        assert st.status_code == 200
+        assert st.headers.get("referrer-policy") == "no-referrer"
+        assert st.headers.get("cache-control") == "no-store"
+    assert client.get("/").headers.get("referrer-policy") == "no-referrer"
     assert client.get("/api/solo/" + "A" * 22 + "/state").status_code == 404
 
 
@@ -166,10 +183,18 @@ def test_world_health_is_starting_until_every_region_is_ready_then_only_degraded
         assert r.json()["regions"] == ["cook-strait", "iceland"]
         up.add("iceland")
         deadline = time.monotonic() + 5
-        while client.get("/health?checks=0").status_code != 200 and time.monotonic() < deadline:
+        while client.get("/health?checks=0").status_code != 200:
+            assert time.monotonic() < deadline, "regions were not ready before the deadline"
             time.sleep(0.02)
         up.discard("iceland")
+        # install_health caches a region's check (10s); the readiness poller does not clear it.
+        # Wait until this request sees iceland down, instead of racing that refresh.
+        deadline = time.monotonic() + 12
         r = client.get("/health")
+        while r.json()["checks"]["iceland"]["ok"]:
+            assert time.monotonic() < deadline, "iceland stayed ok after discard"
+            time.sleep(0.02)
+            r = client.get("/health")
         assert r.status_code == 200 and r.json()["status"] == "degraded"
         checks = r.json()["checks"]
         assert checks["cook-strait"]["ok"] and not checks["iceland"]["ok"]

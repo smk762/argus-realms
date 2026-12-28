@@ -49,6 +49,45 @@ def test_unknown_paths_get_a_noindex_404_page_without_a_canonical():
             build.check_not_found(bad)
 
 
+def test_the_404_page_links_its_own_stylesheet_from_the_root():
+    """dh-tokens.css is variables only, so a 404 page with just that renders as browser defaults on white. Pages serves
+    the page at any depth, so the link is root-relative: a relative one 404s under /a/b."""
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    link = '<link rel="stylesheet" href="/not-found.css">'
+    assert link in page and (ROOT / "arena" / "src" / "not-found.css").is_file()
+    build.check_not_found(page)
+    for bad in (page.replace(link, ""), page.replace(link, '<link rel="stylesheet" href="not-found.css">')):
+        with pytest.raises(SystemExit, match="not-found.css"):
+            build.check_not_found(bad)
+
+
+def test_not_found_checks_accept_valid_attribute_syntax_variants():
+    """rel=canonical and the robots meta are valid with single quotes, no quotes, any case, or reordered attributes.
+    A literal rel="canonical" / name="robots" match misses those, so a canonical 404 would ship, or a valid noindex
+    would fail the build."""
+    page = (ROOT / "arena" / "src" / "404.html").read_text()
+    for robots in (
+        "<meta name='robots' content='noindex'>",
+        "<meta name=robots content=noindex>",
+        '<meta content="noindex" name="robots">',
+        '<META NAME="Robots" CONTENT="NoIndex">',
+        '<meta name="robots" content="nofollow, noindex">',
+        '<meta name = "robots" content = "noindex">',
+        '<meta name="robots" content="none">',
+        '<meta name="robots" content="None">',
+    ):
+        build.check_not_found(page.replace('<meta name="robots" content="noindex">', robots))
+    for link in (
+        "<link rel='canonical' href='https://realms.dragonhound.dev/'>",
+        "<link rel=canonical href=https://realms.dragonhound.dev/>",
+        '<link REL="Canonical" href="https://realms.dragonhound.dev/">',
+        '<link rel="icon canonical" href="/favicon.ico">',
+        '<link rel = "canonical" href="https://realms.dragonhound.dev/">',
+    ):
+        with pytest.raises(SystemExit, match="canonical"):
+            build.check_not_found(page.replace("</head>", f"{link}</head>"))
+
+
 @pytest.mark.parametrize(
     "script",
     [
@@ -85,6 +124,42 @@ def test_a_style_name_cannot_leave_the_tiles_folder(tmp_path):
         build.copy_tiles(tiles, tmp_path / "dist", manifest, ROOT / "data" / "nz_mainland.geojson")
 
 
+def test_add_sea_refuses_a_style_name_that_leaves_the_dest(tmp_path, monkeypatch):
+    dest = tmp_path / "out"
+    dest.mkdir()
+    monkeypatch.setattr(sea_fog, "sea_sample", lambda *_a, **_k: ("#112233", b"texture"))
+    manifest = {"styles": [{"name": "../../../escaped"}]}
+    with pytest.raises(ValueError, match="style name"):
+        build.add_sea(tmp_path / "tiles", dest, manifest, "tiles/r")
+    assert not (tmp_path / "escaped.png").exists()
+    assert not (tmp_path.parent / "escaped.png").exists()
+
+
+def test_copy_tiles_uses_the_validated_style_name_for_every_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "HERE", tmp_path / "arena")
+    tiles, dest = tmp_path / "tiles", tmp_path / "dist"
+    _png(tiles / "safealias" / "10" / "1009" / "641.png")
+    (dest / "antique").mkdir(parents=True)
+    (dest / "antique" / "keep.txt").write_text("do not delete")
+    real = build.safe_name
+
+    def alias(value, **kw):
+        real(value, **kw)
+        return "safealias" if value == "antique" else value
+
+    monkeypatch.setattr(build, "safe_name", alias)
+    manifest = {
+        "chunk_zoom": 10,
+        "maxzoom": 10,
+        "ready_chunks": [],
+        "styles": [{"name": "antique"}],
+        "labels_url": None,
+    }
+    build.copy_tiles(tiles, dest, manifest, ROOT / "data" / "nz_mainland.geojson")
+    assert (dest / "safealias").is_dir()
+    assert (dest / "antique" / "keep.txt").read_text() == "do not delete"
+
+
 def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
     def python_zip(dest, regions):
         dest.mkdir()
@@ -103,6 +178,63 @@ def test_a_region_id_cannot_leave_the_regions_folder(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="region id"):
         build.build(tmp_path / "dist", use_tiles=False)
     assert not (tmp_path / "dist" / "escaped.json").exists()
+
+
+def test_add_fog_refuses_a_region_id_that_leaves_the_output_directory(tmp_path):
+    out = tmp_path / "sub" / "out"
+    out.mkdir(parents=True)
+    # `fog-` + `foo/../../../escaped` resolves to `tmp_path / "escaped.webp"`, outside `out`.
+    manifest = {"region": {"id": "foo/../../../escaped"}, "bounds": [174.0, -42.0, 176.0, -40.0]}
+    escaped = (out / f"fog-{manifest['region']['id']}.webp").resolve()
+    assert escaped == (tmp_path / "escaped.webp").resolve()
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(ValueError, match="region id"):
+        build.add_fog(out, manifest)
+    assert not escaped.exists()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_bombadil_run_fails_when_server_never_answers(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    arena_dir = tmp_path / "arena"
+    (arena_dir / "bombadil").mkdir(parents=True)
+    (arena_dir / "dist").mkdir()
+    (arena_dir / "dist" / "index.html").write_text("<p>ok</p>")
+    (arena_dir / "node_modules" / ".bin").mkdir(parents=True)
+
+    run_sh = arena_dir / "bombadil" / "run.sh"
+    shutil.copy2(Path(__file__).resolve().parents[1] / "arena" / "bombadil" / "run.sh", run_sh)
+
+    marker = tmp_path / "bombadil-ran"
+    bombadil = arena_dir / "node_modules" / ".bin" / "bombadil"
+    bombadil.write_text(f"#!/bin/sh\necho ran > {marker}\nexit 0\n")
+    bombadil.chmod(0o755)
+
+    chrome = tmp_path / "chrome"
+    chrome.write_text("#!/bin/sh\nexit 0\n")
+    chrome.chmod(0o755)
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    # Stub node stays alive without listening so `kill -0` succeeds while curl never gets an answer.
+    node_stub = fake_bin / "node"
+    node_stub.write_text(f"#!/bin/sh\necho 'server stuck'\nexec {sys.executable} -c 'import time; time.sleep(60)'\n")
+    node_stub.chmod(0o755)
+    curl_stub = fake_bin / "curl"
+    curl_stub.write_text("#!/bin/sh\nexit 7\n")
+    curl_stub.chmod(0o755)
+    sleep_stub = fake_bin / "sleep"
+    sleep_stub.write_text("#!/bin/sh\nexit 0\n")
+    sleep_stub.chmod(0o755)
+
+    env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "CHROME": str(chrome)}
+    done = subprocess.run(["bash", str(run_sh)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "server stuck" in done.stderr
+    assert not marker.exists()
 
 
 # -- sea_fog ---------------------------------------------------------------------------------------
@@ -380,6 +512,27 @@ def test_copy_pyodide_can_be_rerun_into_the_same_directory(tmp_path, monkeypatch
     except OSError as exc:
         pytest.fail(f"copy_pyodide cannot be rerun: {exc}")
     assert again == list(build.PACKAGES)
+
+
+def test_copy_pyodide_refuses_a_lockfile_name_that_leaves_the_cache(tmp_path, monkeypatch):
+    py = tmp_path / "pyodide"
+    py.mkdir()
+    (py / "package.json").write_text('{"version": "0.0.0"}')
+    for name in build.PYODIDE_CORE:
+        (py / name).write_bytes(b"core")
+    digest = hashlib.sha256(b"wheel").hexdigest()
+    packages = {name: {"file_name": f"{name}.whl", "sha256": digest, "depends": []} for name in build.PACKAGES}
+    packages[build.PACKAGES[0]]["file_name"] = "../escape.whl"
+    (py / "pyodide-lock.json").write_text(json.dumps({"packages": packages}))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(build, "PYODIDE", py)
+    monkeypatch.setattr(build, "CACHE", cache)
+    dest = tmp_path / "out"
+    with pytest.raises(ValueError, match="wheel file name"):
+        build.copy_pyodide(dest)
+    assert not (tmp_path / "escape.whl").exists()
+    assert not (cache / "escape.whl").exists()
 
 
 def test_download_refuses_a_redirect_off_http():

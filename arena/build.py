@@ -126,15 +126,70 @@ def check_page(html: str) -> None:
         sys.exit("arena/src/index.html needs exactly one <h1> (search engines flag more): dialogs use <h2>")
 
 
+# The 404 page's own sheet (arena/src/not-found.css). dh-tokens.css is variables only: with just that, the page
+# renders as browser defaults on white.
+NOT_FOUND_CSS = "/not-found.css"
+
+
+class _NotFoundMarks(HTMLParser):
+    """Quote style, attribute order and case are all valid HTML. A literal `rel="canonical"` (or
+    `name="robots" content="noindex"`) misses them, so a 404 can claim the home page as canonical or a valid
+    noindex is rejected."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.canonical = False
+        self.noindex = False
+        self.styled = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        got = dict(attrs)
+        # Root-relative, because Pages serves the page at any depth: a relative href 404s under /a/b.
+        if (
+            tag == "link"
+            and "stylesheet" in (got.get("rel") or "").lower().split()
+            and got.get("href") == NOT_FOUND_CSS
+        ):
+            self.styled = True
+        for name, value in attrs:
+            # rel is a token list (`rel="icon canonical"` is still a canonical link).
+            if name == "rel" and "canonical" in (value or "").lower().split():
+                self.canonical = True
+        if tag != "meta":
+            return
+        names = [value.lower() for name, value in attrs if name == "name" and value]
+        if "robots" not in names:
+            return
+        for name, value in attrs:
+            if name == "content" and value and _robots_noindex(value):
+                self.noindex = True
+
+
+def _robots_noindex(content: str) -> bool:
+    """True when a robots content value includes noindex, or none (which means noindex, nofollow)."""
+    for part in content.lower().split(","):
+        part = part.strip()
+        if part in ("noindex", "none") or part.startswith("noindex "):
+            return True
+    return False
+
+
 def check_not_found(html: str) -> None:
     """arena/src/404.html: Pages serves it with a 404 for unknown paths; without it, every path is the home page with
     a 200 (soft 404s). It must not be indexed or claim the home page as canonical, and it obeys the same CSP."""
-    if not re.search(r'<meta\s+name="robots"\s+content="noindex"', html):
+    marks = _NotFoundMarks()
+    marks.feed(html)
+    marks.close()
+    if not marks.noindex:
         sys.exit('arena/src/404.html needs <meta name="robots" content="noindex">')
-    if re.search(r'rel="canonical"', html):
+    if marks.canonical:
         sys.exit("arena/src/404.html must not have a canonical link")
     if has_inline_script(html) or re.search(r"<style\b|\sstyle=", html, re.I):
         sys.exit("arena/src/404.html has an inline script or style: the CSP allows none")
+    if not marks.styled:
+        sys.exit(
+            'arena/src/404.html needs <link rel="stylesheet" href="/not-found.css">: the tokens alone style nothing'
+        )
 
 
 # Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the tag
@@ -270,15 +325,16 @@ def copy_pyodide(dest: Path) -> list[str]:
     lock = json.loads((PYODIDE / "pyodide-lock.json").read_text())
     CACHE.mkdir(parents=True, exist_ok=True)
     for pkg in _wheels(lock):
-        cached = CACHE / pkg["file_name"]
+        file_name = safe_name(pkg["file_name"], label="wheel file name")
+        cached = CACHE / file_name
         if not cached.exists() or hashlib.sha256(cached.read_bytes()).hexdigest() != pkg["sha256"]:
-            url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{pkg['file_name']}"
-            print(f"  fetching {pkg['file_name']}")
+            url = f"https://cdn.jsdelivr.net/pyodide/v{version}/full/{file_name}"
+            print(f"  fetching {file_name}")
             data = download(url)
             if hashlib.sha256(data).hexdigest() != pkg["sha256"]:
-                sys.exit(f"{pkg['file_name']}: sha256 does not match pyodide-lock.json")
+                sys.exit(f"{file_name}: sha256 does not match pyodide-lock.json")
             cached.write_bytes(data)
-        shutil.copy2(cached, dest / pkg["file_name"])
+        shutil.copy2(cached, dest / file_name)
     return list(PACKAGES)
 
 
@@ -333,10 +389,11 @@ def python_zip(dest: Path, regions: list[dict]) -> str:
         index = []
         for r in regions:
             # Keyed by region id like the manifest: two regions' outlines may share a file name.
-            outline = f"outline/{r['id']}{Path(r['outline']).suffix}"
+            rid = safe_name(r["id"], label="region id")
+            outline = f"outline/{rid}{Path(r['outline']).suffix}"
             _put(z, f"data/{outline}", (ROOT / r["outline"]).read_bytes())
-            _put(z, f"data/world/{r['id']}.json", (ROOT / r["manifest"]).read_bytes())
-            index.append({**_public(r), "manifest": f"world/{r['id']}.json", "outline": outline})
+            _put(z, f"data/world/{rid}.json", (ROOT / r["manifest"]).read_bytes())
+            index.append({**_public(r), "manifest": f"world/{rid}.json", "outline": outline})
         _put(z, "data/regions.json", json.dumps({"regions": index}).encode())
     digest = hashlib.sha256(tmp.read_bytes()).hexdigest()[:12]
     name = f"realms-{digest}.zip"
@@ -407,31 +464,30 @@ def copy_tiles(tiles: Path, dest: Path, manifest: dict, outline: Path, mask: Pat
     for s in manifest["styles"]:
         name = safe_name(s["name"], label="style name")
         src = sorted(safe_join(tiles, name).rglob("*.png"))
-        coast = mask if s["name"] in MASKED_SEA and mask is not None and mask.exists() else None
+        coast = mask if name in MASKED_SEA and mask is not None and mask.exists() else None
         coast_key = hashlib.sha256(coast.read_bytes()).hexdigest() if coast else "-"
         key = hashlib.sha256(
             f"xyz:webp{TILE_QUALITY}:fill{FILL_VERSION}:{sorted(sea)}:coast{coast_key}".encode()
             + b"".join(f"{p}:{p.stat().st_size}:{p.stat().st_mtime_ns}".encode() for p in src)
         ).hexdigest()[:16]
-        cached = HERE / ".cache" / "tiles" / f"{s['name']}-{key}"
+        cached = HERE / ".cache" / "tiles" / f"{name}-{key}"
         if not (cached / "done").exists():
             root = tiles
-            got = sea_sample(tiles, s["name"], manifest)
+            got = sea_sample(tiles, name, manifest)
             if got and sea:
                 root = HERE / ".cache" / "filled"
-                r = fill(tiles, s["name"], manifest, sea, got[0], root, coast)
+                r = fill(tiles, name, manifest, sea, got[0], root, coast)
                 faded = ", painted sea faded offshore" if coast else ""
-                print(
-                    f"  painted {r['sea_chunks']} open-sea chunks into {s['name']} ({r['tiles_written']} tiles{faded})"
-                )
-            print(f"  encoding {s['name']} ({len(src)} source tiles, WebP q{TILE_QUALITY})")
+                print(f"  painted {r['sea_chunks']} open-sea chunks into {name} ({r['tiles_written']} tiles{faded})")
+            print(f"  encoding {name} ({len(src)} source tiles, WebP q{TILE_QUALITY})")
             if cached.exists():
                 shutil.rmtree(cached)
-            export(root, s["name"], cached, TILE_QUALITY)
+            export(root, name, cached, TILE_QUALITY)
             (cached / "done").write_text("")
-        if (dest / s["name"]).exists():  # a previous build's tiles: replace them, never merge stale ones in
-            shutil.rmtree(dest / s["name"])
-        shutil.copytree(cached, dest / s["name"], ignore=shutil.ignore_patterns("done"))
+        style_dest = safe_join(dest, name)
+        if style_dest.exists():  # a previous build's tiles: replace them, never merge stale ones in
+            shutil.rmtree(style_dest)
+        shutil.copytree(cached, style_dest, ignore=shutil.ignore_patterns("done"))
         n += len(src)
         size += sum(p.stat().st_size for p in cached.rglob("*.webp"))
     if manifest["labels_url"]:
@@ -443,9 +499,10 @@ def add_fog(out: Path, manifest: dict) -> None:
     """The mist outside the region's baked block, and the pan limits it covers (sea_fog.py)."""
     from sea_fog import fog_image
 
-    name = f"fog-{manifest['region']['id']}.webp"
+    rid = safe_name(manifest["region"]["id"], label="region id")
+    name = f"fog-{rid}.webp"
     image, limits, corners = fog_image(manifest["bounds"])
-    (out / name).write_bytes(image)
+    safe_join(out, name).write_bytes(image)
     manifest["fog"] = {"image": name, "coordinates": corners, "limits": limits}
 
 
@@ -454,13 +511,14 @@ def add_sea(tiles: Path, dest: Path, manifest: dict, prefix: str) -> None:
     from sea_fog import sea_sample
 
     for s in manifest["styles"]:
-        got = sea_sample(tiles, s["name"], manifest)
+        name = safe_name(s["name"], label="style name")
+        got = sea_sample(tiles, name, manifest)
         if got is None:
             continue
         s["sea"], texture = got
-        (dest / f"sea-{s['name']}.png").write_bytes(texture)
-        s["sea_texture"] = f"{prefix}/sea-{s['name']}.png"
-        print(f"  sea for {s['name']}: {s['sea']} ({len(texture) / 1024:.0f} KiB texture)")
+        safe_join(dest, f"sea-{name}.png").write_bytes(texture)
+        s["sea_texture"] = f"{prefix}/sea-{name}.png"
+        print(f"  sea for {name}: {s['sea']} ({len(texture) / 1024:.0f} KiB texture)")
 
 
 # -- main ------------------------------------------------------------------------------------------
@@ -470,6 +528,8 @@ def build(out: Path, use_tiles: bool) -> None:
     html = (SRC / "index.html").read_text()
     check_page(html)
     check_not_found((SRC / "404.html").read_text())
+    if not (SRC / NOT_FOUND_CSS.lstrip("/")).is_file():
+        sys.exit(f"arena/src{NOT_FOUND_CSS} is missing: 404.html links it")
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

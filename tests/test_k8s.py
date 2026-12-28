@@ -3,6 +3,7 @@ runs the smoke test (scripts/k8s.py smoke) for what only a cluster can show."""
 
 import argparse
 import copy
+import json
 import posixpath
 import re
 import subprocess
@@ -127,8 +128,13 @@ def test_every_pod_is_unprivileged_bounded_and_pinned_at_deploy():
         assert spec["securityContext"]["runAsNonRoot"] is True, name
         for c in spec.get("initContainers", []) + spec["containers"]:
             # A placeholder, replaced by the image-id tag `scripts/k8s.py pin` writes: never a floating tag.
-            assert c["image"] == "atlas-realms:unpinned", (name, c["image"])
-            assert c["imagePullPolicy"] == "IfNotPresent"
+            # Tick workers use a versioned tag and Always; IfNotPresent would reuse a cached copy of it.
+            if name.startswith("realms-tick-"):
+                assert c["image"] == f"{k8s.APP_IMAGE}:{k8s.APP_PLACEHOLDER_TAG}", (name, c["image"])
+                assert c["imagePullPolicy"] == "Always"
+            else:
+                assert c["image"] == "atlas-realms:unpinned", (name, c["image"])
+                assert c["imagePullPolicy"] == "IfNotPresent"
             assert {"cpu", "memory"} <= set(c["resources"]["requests"]), name
             assert "memory" in c["resources"]["limits"], name
             sc = c["securityContext"]
@@ -138,12 +144,52 @@ def test_every_pod_is_unprivileged_bounded_and_pinned_at_deploy():
     assert "latest" not in "\n".join(f.read_text() for f in K8S.rglob("*.yaml"))
 
 
+def test_tick_workers_pin_a_versioned_tag_and_do_not_reuse_a_cached_image():
+    """regions.yaml must not pair a reusable tag with IfNotPresent.
+
+    Applying the overlay (or a node that already has `atlas-realms:unpinned`) would start that
+    cached image and never pull, so a rollout can run a stale tick worker while the migrate job
+    runs another build. The committed tag is a version `scripts/k8s.py pin` substitutes, and
+    Always matches a tag that is not a digest. The pin overlay then sets IfNotPresent, which
+    matches the immutable image-id tag make k8s-up has already loaded.
+    """
+    workers = [d for d in of("Deployment") if d["metadata"]["labels"].get("app.kubernetes.io/name") == "realms-tick"]
+    assert workers
+    for w in workers:
+        spec = w["spec"]["template"]["spec"]
+        for c in spec.get("initContainers", []) + spec["containers"]:
+            image, policy = c["image"], c.get("imagePullPolicy")
+            assert image != "atlas-realms:unpinned"
+            assert "@" in image or image.rsplit(":", 1)[-1] not in {"", "latest", "unpinned"}
+            if "@" in image:
+                assert image.rsplit("@", 1)[-1].startswith("sha256:") and policy == "IfNotPresent"
+            else:
+                tag = image.rsplit(":", 1)[-1]
+                assert tag[:1].isdigit() and tag not in {"unpinned", "latest"}
+                assert policy == "Always", (w["metadata"]["name"], image, policy)
+    pinned = yaml.safe_load(
+        k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", "atlas-realms-db:ba9876543210")
+    )
+    tick = [
+        p for p in pinned["patches"] if p.get("target", {}).get("labelSelector") == "app.kubernetes.io/name=realms-tick"
+    ]
+    assert tick and tick[0]["patch"].count("value: IfNotPresent") == 2
+
+
 def test_the_pinned_overlay_replaces_both_placeholders(tmp_path):
     text = k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", "atlas-realms-db:ba9876543210")
     pinned = yaml.safe_load(text)
     assert pinned["resources"] == ["../../deploy/k8s/overlays/dev"]
     assert pinned["images"] == [{"name": "atlas-realms", "newTag": "0123456789ab"}]
     assert "atlas-realms-db:ba9876543210" in pinned["patches"][0]["patch"]
+
+
+def test_the_pinned_db_image_stays_a_yaml_string_when_the_ref_has_yaml_syntax():
+    """A db ref with YAML-significant characters must still load as the image string, not a comment or another type."""
+    db = "atlas-realms-db:18.1-deadbeef # not-a-comment"
+    pinned = yaml.safe_load(k8s.pinned_kustomization(OVERLAY, k8s.PINNED, "atlas-realms:0123456789ab", db))
+    patch = yaml.safe_load(pinned["patches"][0]["patch"])
+    assert patch[0]["value"] == db
 
 
 def _policy_key(meta: dict) -> str:
@@ -234,8 +280,9 @@ def db_ingress_problems(policies: dict[str, dict]) -> list[str]:
             problems += [
                 f"{name}: peer {peer} is not a db client" for peer in rule.get("from") or [] if peer not in DB_PEERS
             ]
-    if DB_PEERS[0] not in sources:
-        problems.append("no policy lets the db clients reach Postgres")
+    for peer, who in zip(DB_PEERS, ("the db clients", "its own instances", "the operator"), strict=True):
+        if peer not in sources:
+            problems.append(f"no policy lets {who} reach Postgres")
     return problems
 
 
@@ -258,6 +305,14 @@ def test_the_postgres_check_catches_an_open_rule_and_an_additive_policy():
     # No policyTypes is still an Ingress policy to Kubernetes, so it still counts.
     untyped = {**policies, "allow-all": {"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}}
     assert db_ingress_problems(untyped) == ["allow-all: peer {'podSelector': {}} is not a db client"]
+
+
+@pytest.mark.parametrize(("lost", "who"), [(1, "its own instances"), (2, "the operator")])
+def test_the_postgres_check_wants_every_expected_peer(lost, who):
+    policies = copy.deepcopy(by_name(of("NetworkPolicy")))
+    for rule in policies["realms-db-ingress"]["ingress"]:
+        rule["from"] = [peer for peer in rule["from"] if peer != DB_PEERS[lost]]
+    assert f"no policy lets {who} reach Postgres" in db_ingress_problems(policies)
 
 
 def test_a_policy_with_no_pod_selector_is_reported_instead_of_raising():
@@ -325,10 +380,8 @@ def _texts(node) -> list[str]:
 
 
 def _spelled(text: str) -> str:
-    """The text as a server would route it: percent-decoded to a fixed point, lower-cased, slashes and dot-segments
-    collapsed."""
-    while (decoded := unquote(text)) != text:
-        text = decoded
+    """The text as a server would route it: percent-decoded once, lower-cased, slashes and dot-segments collapsed."""
+    text = unquote(text)
     # POSIX keeps a leading //; a server routes it as /. Collapse every run of slashes.
     return posixpath.normpath(re.sub(r"/+", "/", text.lower()))
 
@@ -338,7 +391,6 @@ def test_the_liveness_check_catches_health_by_any_probe():
     assert liveness_problems({"tcpSocket": {"port": 8000}}) == []
     for probe in ({"httpGet": {"path": "/health", "port": 8000}},
                   {"httpGet": {"path": "/%68ealth", "port": 8000}},
-                  {"httpGet": {"path": "/%2568%65alth", "port": 8000}},
                   {"httpGet": {"path": "/Health", "port": 8000}},
                   {"httpGet": {"path": "//x/../health", "port": 8000}},
                   {"httpGet": {"path": "//health", "port": 8000}},
@@ -358,7 +410,7 @@ def test_the_db_image_tag_starts_with_its_postgres_version(tmp_path, monkeypatch
     assert k8s.cmd_pin(argparse.Namespace(overlay=OVERLAY, out=tmp_path, app="")) == 0
     db = tags[k8s.DB_IMAGE]
     assert db.rpartition(":")[2].startswith(k8s.postgres_version() + "-"), db
-    assert f"value: {db}" in (tmp_path / "kustomization.yaml").read_text()
+    assert f"value: {json.dumps(db)}" in (tmp_path / "kustomization.yaml").read_text()
 
 
 def test_the_operator_is_pinned_by_version_and_digest():
@@ -391,6 +443,21 @@ def test_a_published_app_image_is_pinned_without_building_one(tmp_path, monkeypa
     assert (tmp_path / "images.txt").read_text().splitlines()[0] == ref  # what k3d imports and the smoke test runs
     pinned = yaml.safe_load((tmp_path / "kustomization.yaml").read_text())["images"]
     assert pinned == [{"name": "atlas-realms", "newName": "ghcr.io/smk762/argus-realms", "newTag": "0.3.0"}]
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        ("ghcr.io/smk762/argus-realms:0.3.0", "ghcr.io/smk762/argus-realms"),
+        ("ghcr.io/smk762/argus-realms", "ghcr.io/smk762/argus-realms"),
+        ("localhost:5000/argus-realms", "localhost:5000/argus-realms"),
+        ("localhost:5000/argus-realms:build", "localhost:5000/argus-realms"),
+        ("repo:tag@sha256:" + "a" * 64, "repo"),
+        ("ghcr.io/smk762/argus-realms:0.3.0@sha256:" + "b" * 64, "ghcr.io/smk762/argus-realms"),
+    ],
+)
+def test_image_name_strips_the_tag_or_digest_and_keeps_a_registry_port(ref, expected):
+    assert k8s.image_name(ref) == expected
 
 
 @pytest.mark.parametrize("ref", ["atlas-realms", "localhost:5000/atlas-realms"])
@@ -518,21 +585,66 @@ def test_install_cnpg_fetches_only_over_https(monkeypatch):
 
 
 def _public_cidrs(policy: dict) -> list[str]:
-    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination."""
+    """The address blocks a policy's egress reaches. A rule with no `to` (or an empty one) allows every destination.
+
+    Kubernetes restricts egress only when Egress is among the policy types. A policy that is not an egress policy
+    leaves every destination open, so this reports the public blocks rather than an empty list.
+    """
+    if "Egress" not in policy_types(policy):
+        return ["0.0.0.0/0", "::/0"]
     out = []
     for rule in policy.get("egress") or []:
         if not rule.get("to"):
-            out.append("0.0.0.0/0")
+            out += ["0.0.0.0/0", "::/0"]
         out += [peer["ipBlock"]["cidr"] for peer in rule.get("to") or [] if peer.get("ipBlock")]
     return out
 
 
 @pytest.mark.parametrize("rule", [{}, {"to": []}, {"to": None}, {"ports": [{"port": 443}]}])
 def test_an_egress_rule_without_a_destination_counts_as_public(rule):
-    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0"]
+    assert _public_cidrs({"egress": [rule]}) == ["0.0.0.0/0", "::/0"]
     in_cluster = {"to": [{"podSelector": {}}]}
     assert _public_cidrs({"egress": [in_cluster]}) == []
-    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0"]
+    assert _public_cidrs({"egress": [in_cluster, rule]}) == ["0.0.0.0/0", "::/0"]
+    # No Egress type: Kubernetes leaves egress unrestricted, even when the spec has no egress rules.
+    assert _public_cidrs({"policyTypes": ["Ingress"]}) == ["0.0.0.0/0", "::/0"]
+    assert _public_cidrs({}) == ["0.0.0.0/0", "::/0"]
+
+
+def _credential_sources(spec: dict) -> list[str]:
+    """Every way a pod spec could be handed a password: the variable itself, anything from a Secret or a whole
+    Secret or ConfigMap, a connection string with one in it, and a mounted Secret, in any container."""
+    found = []
+    for c in [*(spec.get("initContainers") or []), *spec["containers"]]:
+        for item in c.get("env") or []:
+            in_url = re.search(r"://[^/@\s]*:[^/@\s]+@|\bpassword\s*=", item.get("value") or "", re.I)
+            if item["name"] == "PGPASSWORD" or "secretKeyRef" in (item.get("valueFrom") or {}) or in_url:
+                found.append(f"{c['name']}: env {item['name']}")
+        if c.get("envFrom"):
+            found.append(f"{c['name']}: envFrom")
+    for v in spec.get("volumes") or []:
+        sources = (v.get("projected") or {}).get("sources") or []
+        if "secret" in v or "csi" in v or any("secret" in s for s in sources):
+            found.append(f"volume {v['name']}")
+    return found
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"containers": [{"name": "c", "envFrom": [{"secretRef": {"name": "s"}}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "P", "valueFrom": {"secretKeyRef": {"name": "s"}}}]}]},
+        {"containers": [{"name": "c"}, {"name": "d", "env": [{"name": "PGPASSWORD", "value": "x"}]}]},
+        {"containers": [{"name": "c"}], "initContainers": [{"name": "i", "envFrom": [{"secretRef": {"name": "s"}}]}]},
+        {"containers": [{"name": "c"}], "volumes": [{"name": "v", "secret": {"secretName": "s"}}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://u:pw@db:5432/x"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "host=db user=u password=pw"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://db/x?password=pw"}]}]},
+        {"containers": [{"name": "c"}], "volumes": [{"name": "v", "projected": {"sources": [{"secret": {}}]}}]},
+    ],
+)
+def test_the_proxy_check_sees_every_way_to_pass_a_password(spec):
+    assert _credential_sources(spec)
 
 
 def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
@@ -544,8 +656,7 @@ def test_tick_workers_reach_the_drand_relays_only_through_the_proxy():
     assert any(proxy_peer in rule.get("to", []) for rule in tick["egress"])
     assert _public_cidrs(policies["realms-beacon-proxy-egress"]) == ["0.0.0.0/0"]
     proxy = dict(pod_specs())["realms-beacon-proxy"]
-    env = proxy["spec"]["containers"][0].get("env") or []
-    assert not any(item["name"] == "PGPASSWORD" for item in env)
+    assert _credential_sources(proxy["spec"]) == []
     assert "realms.dragonhound.dev/db-client" not in proxy["metadata"]["labels"]
     for name, tmpl in pod_specs():
         if not name.startswith("realms-tick-"):

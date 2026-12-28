@@ -66,7 +66,7 @@ def verified(b: Beacon) -> bool:
     `SCHEME` signs sha256 of the round as eight big-endian bytes. The signature is a compressed
     G1 point and `PUBLIC_KEY` a compressed G2 point, in the Zcash encoding py_ecc decompresses.
     """
-    if SCHEME != "bls-unchained-g1-rfc9380" or b.round < 1 or len(b.signature) != 48:
+    if SCHEME != "bls-unchained-g1-rfc9380" or not 1 <= b.round < 2**64 or len(b.signature) != 48:
         return False
     try:
         return _quicknet_signature(b.round, b.signature)
