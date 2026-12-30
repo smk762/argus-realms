@@ -257,7 +257,6 @@ class _Tick:
             elif o.kind == "pursue":
                 results[o.id] = self._order_pursue(u, o.payload.get("user"), o.seq)
             elif o.kind == "move":
-                u.pursue, u.hunting = None, False
                 to = str(o.payload.get("to"))
                 if to not in self.w.hexes:
                     results[o.id] = "unreachable"
@@ -269,6 +268,7 @@ class _Tick:
                 if path is None:
                     results[o.id] = "unreachable"
                     continue
+                u.pursue, u.hunting = None, False
                 u.path, u.progress, u.order_seq = path, 0.0, o.seq
                 results[o.id] = "ok"
             elif o.kind == "cancel":

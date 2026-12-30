@@ -1056,3 +1056,17 @@ def test_manual_pursue_clears_hunt_mode_so_hunts_does_not_override_it():
     assert out.order_results == {2: "ok"}
     assert u.hunting is False
     assert u.pursue == 3
+
+
+def test_refused_move_preserves_active_pursuit_and_hunt():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    out = step(w, [Order(id=1, user_id=1, kind="hunt", payload={"on": True}, seq=1)])
+    assert out.world.units[1].hunting and out.world.units[1].pursue == 2
+    # Move to an off-map hex is refused and must not cancel hunt or pursuit.
+    out = step(out.world, [move(1, "not-a-hex", seq=2)])
+    u = out.world.units[1]
+    assert out.order_results == {2: "unreachable"}
+    assert u.hunting is True and u.pursue == 2
