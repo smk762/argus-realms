@@ -2,7 +2,8 @@
 // overlap for the same action and arguments. Exercises the real mount.review() entry point.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ACTIONS, confirmReview, discardReview, reviewDetails } from "../src/chat/actions.js";
+import * as actions from "../src/chat/actions.js";
+const { ACTIONS, reviewDetails } = actions;
 import { review } from "../src/chat/mount.js";
 
 const BASE = "http://127.0.0.1:8120";
@@ -158,16 +159,16 @@ test("confirmReview rejects forged ids and double-confirm replays", async () => 
     assert.equal(typeof shown.reviewId, "symbol");
 
     // Forged / non-matching tokens must never confirm.
-    assert.equal(confirmReview(undefined), false);
-    assert.equal(confirmReview(null), false);
-    assert.equal(confirmReview(1), false);
-    assert.equal(confirmReview("1"), false);
-    assert.equal(confirmReview(Symbol("review")), false);
+    assert.equal(actions.confirmReview(undefined), false);
+    assert.equal(actions.confirmReview(null), false);
+    assert.equal(actions.confirmReview(1), false);
+    assert.equal(actions.confirmReview("1"), false);
+    assert.equal(actions.confirmReview(Symbol("review")), false);
     assert.equal((await hire(args)).ok, false);
 
     // Real confirmation succeeds once; replaying the same reviewId returns false and cannot spend twice.
-    assert.equal(confirmReview(shown.reviewId), true);
-    assert.equal(confirmReview(shown.reviewId), false);
+    assert.equal(actions.confirmReview(shown.reviewId), true);
+    assert.equal(actions.confirmReview(shown.reviewId), false);
 
     const first = await hire(args);
     assert.equal(first.ok, true);
@@ -214,13 +215,13 @@ test("stale unconsumed approvals expire so they cannot poison a later dialog", a
       const hire = ACTIONS.find((a) => a.name === "hire").execute;
       const args = { bot: 2, kind: "guard" };
       const oldDialog = await reviewDetails("hire", args);
-      assert.equal(confirmReview(oldDialog.reviewId), true);
+      assert.equal(actions.confirmReview(oldDialog.reviewId), true);
 
       // Advance past APPROVED_TTL_MS without executing the old order.
       fakeNow += 60_000;
       currentQuote = 10;
       const newDialog = await reviewDetails("hire", args);
-      assert.equal(confirmReview(newDialog.reviewId), true);
+      assert.equal(actions.confirmReview(newDialog.reviewId), true);
 
       const res = await hire(args);
       assert.equal(res.ok, true);
@@ -239,9 +240,9 @@ test("abandoned pending reviews are bounded so memory cannot grow unboundedly", 
       ids.push(d.reviewId);
     }
     // Earliest abandoned reviews were evicted; the newest remains confirmable.
-    assert.equal(confirmReview(ids[0]), false);
-    assert.equal(confirmReview(ids.at(-1)), true);
+    assert.equal(actions.confirmReview(ids[0]), false);
+    assert.equal(actions.confirmReview(ids.at(-1)), true);
     // Clean up approved entry so later tests see a clean slate.
-    discardReview("hire", { bot: 2, kind: "guard" });
+    actions.discardReview("hire", { bot: 2, kind: "guard" });
   })();
 });
