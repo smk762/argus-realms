@@ -30,6 +30,56 @@ def test_design_names_where_the_chat_key_is_stored():
 def test_design_documents_solo_seed_visibility_and_llm_output_rendering():
     text = (ROOT / "arena" / "DESIGN.md").read_text()
     assert "solo outcomes are not" in text and "replayable by design" in text
+    assert "renderMarkdown" in text and "raw HTML literally" in text
+    assert "renderSafeHtml" in text
+
+
+def test_chat_markdown_renderer_creates_no_script_or_html_elements():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node")
+    renderer = ROOT / "arena" / "vendor" / "agentify-website" / "runtime" / "cruse-render.js"
+    script = """
+import { pathToFileURL } from "node:url";
+const created = [];
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.attrs = {};
+    this.classList = { add() {} };
+    this._text = "";
+    created.push(tag.toLowerCase());
+  }
+  set textContent(v) { this._text = String(v); }
+  get textContent() { return this._text + this.children.map((c) => c.textContent ?? c.data ?? "").join(""); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren() { this.children = []; this._text = ""; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+}
+globalThis.document = {
+  createElement: (tag) => new El(tag),
+  createTextNode: (data) => ({ nodeType: 3, data: String(data) }),
+};
+const { renderMarkdown } = await import(pathToFileURL(process.argv[1]).href);
+const root = new El("div");
+const payload = '<script>alert(1)</script><img src=x onerror=alert(1)>[click](javascript:alert(1))';
+renderMarkdown(root, payload);
+console.log(JSON.stringify({ created, text: root.textContent }));
+"""
+    out = subprocess.run(
+        [node, "--input-type=module", "-e", script, str(renderer)], capture_output=True, text=True, check=True
+    )
+    got = json.loads(out.stdout)
+    assert "script" not in got["created"]
+    assert "img" not in got["created"]
+    assert "a" not in got["created"]  # javascript: link rejected by safeLink -> rendered as span
+    assert "<script>alert(1)</script>" in got["text"]
 
 
 def test_the_vendored_runtime_is_its_pin():
