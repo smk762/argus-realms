@@ -59,7 +59,9 @@ How it fits together:
 drand is only for the shared world. The solo session's battle secret is the game seed: 32 random bytes from
 `os.urandom` (Pyodide maps it to `crypto.getRandomValues`), or `?seed=<64 hex>` in the URL to replay one. Battles
 (HMAC dice), bot decisions and the news desk all derive from it, so the same seed plus the same orders at the same
-ticks is the same game.
+ticks is the same game. Because the seed lives in the URL and the client's localStorage save, solo outcomes are not
+secret from the player: the solo arena is replayable by design, while unpredictable randomness is for the shared
+world (server-held `daily_secret` plus the drand beacon).
 
 Finding: the server's game state was already deterministic for a given secret, independent of `PYTHONHASHSEED`
 (checked over 300 ticks with four hash seeds).
@@ -351,6 +353,12 @@ agentify-website skill's runtime (cognizant-ai-labs/agentic-web, Apache-2.0), ve
   only. A name resolves only on an exact match, otherwise the reply lists the nearest names.
 - **CSP.** `connect-src` gains the panel's providers; `style-src` gains one hash, for the runtime's injected `<style>`.
   No third-party script: any script on the origin can read the key.
+- **Output rendering.** Model reply text is rendered through the vendored runtime's `renderMarkdown`
+  (`cruse-render.js`), which builds DOM nodes (`createElement` / `createTextNode`) and renders raw HTML literally
+  rather than passing replies through `innerHTML`; structured HTML reports go through `renderSafeHtml` (inert
+  `<template>` parsing with an explicit tag allowlist that drops `script`, `style`, `iframe`, `svg`, `img`, event
+  attributes, and non-`http(s)`/`mailto:` links). Combined with the CSP (no `'unsafe-inline'` scripts), a
+  prompt-injected reply cannot execute script on the origin to read `localStorage`.
 - **The key.** The vendored runtime keeps profiles in `localStorage["nsweb-byok-profiles-v1"]` and the tab's setup in
   `sessionStorage`. The panel says so before the first message. Persistence is the runtime's default; there is no
   memory-only mode in this copy, and the vendored files are never edited.
