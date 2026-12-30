@@ -194,7 +194,7 @@ class _Tick:
             # A bot on a mercenary or guard job splits its loot evenly with whoever hired it.
             job = next((c for c in self.w.contracts.values()
                         if c.status == "active" and c.bot == to_user and c.kind != "protect"), None)  # fmt: skip
-            share = amount // 2 if job else 0
+            share = amount // 2 if job and job.hirer in self.w.users else 0
             self.w.users[to_user].treasury += amount - share
             self.out.ledger.append(_entry(loser.user_id, -amount, "looted"))
             self.out.ledger.append(_entry(to_user, amount - share, "loot"))
@@ -257,7 +257,6 @@ class _Tick:
             elif o.kind == "pursue":
                 results[o.id] = self._order_pursue(u, o.payload.get("user"), o.seq)
             elif o.kind == "move":
-                u.pursue, u.hunting = None, False
                 to = str(o.payload.get("to"))
                 if to not in self.w.hexes:
                     results[o.id] = "unreachable"
@@ -269,6 +268,7 @@ class _Tick:
                 if path is None:
                     results[o.id] = "unreachable"
                     continue
+                u.pursue, u.hunting = None, False
                 u.path, u.progress, u.order_seq = path, 0.0, o.seq
                 results[o.id] = "ok"
             elif o.kind == "cancel":
@@ -434,8 +434,13 @@ class _Tick:
             return "can't attack while shielded"
         if not them.on_map:
             return "not on the map"
+        prev_pursue, prev_seq = u.pursue, u.order_seq
         u.pursue, u.order_seq = them.user_id, seq
-        return "ok" if self._chase(u) else "unreachable"
+        if not self._chase(u):
+            u.pursue, u.order_seq = prev_pursue, prev_seq
+            return "unreachable"
+        u.hunting = False
+        return "ok"
 
     def _chase(self, u: Unit) -> bool:
         """Point a pursuer's path at its target's hex. False (and the pursuit ends) when it can't be reached."""
@@ -505,14 +510,17 @@ class _Tick:
                 c.target_user = w.users[target].id
             elif me.nemesis_user is not None or me.nemesis_clan is not None:
                 c.target_user, c.target_clan = me.nemesis_user, me.nemesis_clan
-            elif active is not None and active.covers(me):
+            elif active is not None and active.covers(me) and active.hirer in w.users:
                 c.target_user = active.hirer  # hunted, with no nemesis of your own: turn it on whoever hired it
             else:
                 return "pick a target"
             if c.target_user in (user_id, bot) or (c.target_clan is not None and c.target_clan == me.clan_id):
                 return "pick a target"
-            targets = [x for x in w.users.values() if c.covers(x)]
-            if any(self._contract(bot, x.id, "protect") for x in targets):
+            target_ids = {x.id for x in w.users.values() if c.covers(x)}
+            if any(
+                x.bot == bot and x.kind == "protect" and x.status in ("queued", "active") and x.hirer in target_ids
+                for x in w.contracts.values()
+            ):
                 return "target is under this bot's protection"
         if kind == "protect":
             mine = [
@@ -550,7 +558,7 @@ class _Tick:
             length = contract_ticks(active, t)
             served = (self.tick - active.began) / length if length else 1
             refund = int(active.price * max(0.0, 1 - served))
-            if refund:
+            if refund and active.hirer in w.users:
                 w.users[active.hirer].treasury += refund
                 self.out.ledger.append(_entry(active.hirer, refund, "refund"))
             active.status = "broken"

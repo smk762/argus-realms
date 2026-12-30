@@ -92,3 +92,28 @@ def test_load_world_drops_a_soft_deleted_users_land_units_and_orders():
     assert world.hexes["abc"].owner_id is None
     assert world.hexes["abc"].is_user_capital is False
     assert orders == []
+
+
+def test_load_world_neutralizes_soft_deleted_contracts_without_reusing_ids():
+    class _ConnWithContracts(_Conn):
+        def execute(self, sql, *_a):
+            if "FROM users u" in sql:
+                return _Result(
+                    [(2, 0, None, False, True, None, None, None), (3, 10**6, None, False, False, None, None, None)]
+                )
+            if "FROM contracts" in sql:
+                return _Result(
+                    [
+                        (1, 2, 7, "merc", 10_000, 0, 15, 3, None, "active", 0),
+                        (2, 2, 7, "guard", 15_000, 5, 15, None, None, "queued", None),
+                        (3, 2, 7, "protect", 5_000, 0, 15, None, None, "done", 0),
+                    ]
+                )
+            return super().execute(sql, *_a)
+
+    world, _ = load_world(_ConnWithContracts())
+    assert world.contracts[1].status == "broken"
+    assert world.contracts[2].status == "cancelled"
+    assert world.contracts[3].status == "done"
+    # Keeping the historical IDs prevents max(w.contracts) + 1 from colliding with DB rows on save().
+    assert max(world.contracts) + 1 == 4
