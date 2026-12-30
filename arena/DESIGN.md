@@ -59,7 +59,9 @@ How it fits together:
 drand is only for the shared world. The solo session's battle secret is the game seed: 32 random bytes from
 `os.urandom` (Pyodide maps it to `crypto.getRandomValues`), or `?seed=<64 hex>` in the URL to replay one. Battles
 (HMAC dice), bot decisions and the news desk all derive from it, so the same seed plus the same orders at the same
-ticks is the same game.
+ticks is the same game. Because the seed lives in the URL and the client's localStorage save, solo outcomes are not
+secret from the player: the solo arena is replayable by design, while unpredictable randomness is for the shared
+world (server-held `daily_secret` plus the drand beacon).
 
 Finding: the server's game state was already deterministic for a given secret, independent of `PYTHONHASHSEED`
 (checked over 300 ticks with four hash seeds).

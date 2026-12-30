@@ -27,6 +27,11 @@ def test_design_names_where_the_chat_key_is_stored():
     assert "any script on the origin can read the key" in text
 
 
+def test_design_documents_solo_seed_visibility_and_llm_output_rendering():
+    text = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "solo outcomes are not" in text and "replayable by design" in text
+
+
 def test_the_vendored_runtime_is_its_pin():
     assert vendor_agentify.problems() == []
     pin = json.loads(vendor_agentify.PIN.read_text())
