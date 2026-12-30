@@ -194,7 +194,7 @@ class _Tick:
             # A bot on a mercenary or guard job splits its loot evenly with whoever hired it.
             job = next((c for c in self.w.contracts.values()
                         if c.status == "active" and c.bot == to_user and c.kind != "protect"), None)  # fmt: skip
-            share = amount // 2 if job else 0
+            share = amount // 2 if job and job.hirer in self.w.users else 0
             self.w.users[to_user].treasury += amount - share
             self.out.ledger.append(_entry(loser.user_id, -amount, "looted"))
             self.out.ledger.append(_entry(to_user, amount - share, "loot"))
@@ -556,7 +556,7 @@ class _Tick:
             length = contract_ticks(active, t)
             served = (self.tick - active.began) / length if length else 1
             refund = int(active.price * max(0.0, 1 - served))
-            if refund:
+            if refund and active.hirer in w.users:
                 w.users[active.hirer].treasury += refund
                 self.out.ledger.append(_entry(active.hirer, refund, "refund"))
             active.status = "broken"

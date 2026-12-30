@@ -144,7 +144,9 @@ def load_world(conn: psycopg.Connection, t: Tunables = DEFAULT) -> tuple[World, 
         if user in users
     ]
     contracts = {
-        row[0]: Contract(*row) for row in conn.execute(f"SELECT id, {_CONTRACT_COLS} FROM contracts ORDER BY id")
+        row[0]: Contract(*row)
+        for row in conn.execute(f"SELECT id, {_CONTRACT_COLS} FROM contracts ORDER BY id")
+        if row[1] in users and row[2] in users
     }
     return World(tick=tick, hexes=hexes, units=units, users=users, ready_chunks=ready, contracts=contracts), orders
 

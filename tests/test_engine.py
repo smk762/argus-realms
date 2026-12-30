@@ -1079,3 +1079,32 @@ def test_merc_hire_is_refused_when_target_has_queued_protection():
     out = step(w, orders)
     assert out.order_results[120] == "ok"
     assert out.order_results[121] == "target is under this bot's protection"
+
+
+def test_contract_with_deleted_hirer_does_not_crash_buyoff_or_loot():
+    from atlas_realms.tick.world import Contract
+
+    w = services_world()
+    # Active merc contract whose hirer (99) was soft-deleted and is absent from w.users.
+    w.contracts[1] = Contract(
+        id=1, bot=2, hirer=99, kind="merc", price=10_000, start=0, minutes=15, target_user=3, status="active", began=0
+    )
+    # Buy-off by player 3 must not raise KeyError on refund.
+    out = step(w, [hire(3, 2, "merc", seq=120, target=1, offer=50)])
+    assert out.order_results[120] == "ok: contract broken"
+    assert out.world.contracts[1].status == "broken"
+
+    # Loot share when a bot with a deleted hirer kills a veteran must not raise KeyError and conserves coins.
+    w2 = services_world()
+    w2.contracts[1] = Contract(
+        id=1, bot=2, hirer=99, kind="merc", price=10_000, start=0, minutes=15, target_user=3, status="active", began=0
+    )
+    w2.users[3].treasury = 100_000
+    w2.units[3].veteran, w2.units[3].kills = True, 5
+    from atlas_realms.tick.engine import _Tick
+
+    t = _Tick(w2, SECRET, DEFAULT)
+    before = t.w.users[2].treasury + t.w.users[3].treasury
+    t.loot(t.w.units[3], 2)
+    assert t.w.users[2].treasury + t.w.users[3].treasury == before
+    assert t.w.users[2].treasury > 0
