@@ -1,9 +1,30 @@
 """arena/src/app.js: a region switch builds a new map, which must still fold the phone sheet on click."""
 
-import re
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent / "arena" / "src" / "app.js"
+
+# Keywords after which `/` starts a regex literal rather than division.
+_REGEX_AFTER = frozenset(
+    {
+        "return",
+        "case",
+        "throw",
+        "else",
+        "do",
+        "typeof",
+        "void",
+        "delete",
+        "in",
+        "of",
+        "instanceof",
+        "yield",
+        "await",
+        "new",
+        "extends",
+        "debugger",
+    }
+)
 
 
 def function_source(src: str, header: str) -> str:
@@ -17,12 +38,98 @@ def function_source(src: str, header: str) -> str:
 
 
 def _without_comments(js: str) -> str:
-    """`js` with its comments removed. Strings and regex literals are matched too, so a `//` or a quote inside
-    one is left alone. A `/` starts a regex only where a value can't have just ended; after `)` it is division."""
-    string = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"""
-    regex = r"(?:(?<![^\s(,=:\[!&|?{};+*%<>~^-])|(?<=return))/(?![/*\s])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
-    token = rf"(?P<comment>//[^\n]*|/\*(?s:.*?)\*/)|{string}|{regex}"
-    return re.sub(token, lambda m: "" if m["comment"] else m[0], js)
+    """`js` with its comments removed. Strings, template literals and regex literals are preserved so a `//` or
+    quote inside one is left alone. Comments are checked before regexes, and a `/` after a value (identifier,
+    number, `)`, `]`, string) is always division even across whitespace."""
+    out: list[str] = []
+    i, n = 0, len(js)
+    last = "op"  # "value" => a following `/` is division; otherwise it may start a regex
+    while i < n:
+        c = js[i]
+        if c == "/" and i + 1 < n and js[i + 1] == "/":
+            i += 2
+            while i < n and js[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and js[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (js[i] == "*" and js[i + 1] == "/"):
+                i += 1
+            i = min(i + 2, n)
+            continue
+        if c == "/" and last == "op":
+            start = i
+            i += 1
+            in_class = False
+            while i < n and js[i] != "\n":
+                if js[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if js[i] == "[" and not in_class:
+                    in_class = True
+                elif js[i] == "]" and in_class:
+                    in_class = False
+                elif js[i] == "/" and not in_class:
+                    i += 1
+                    break
+                i += 1
+            out.append(js[start:i])
+            last = "value"
+            continue
+        if c in "'\"":
+            start = i
+            quote = c
+            i += 1
+            while i < n:
+                if js[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if js[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(js[start:i])
+            last = "value"
+            continue
+        if c == "`":
+            start = i
+            i += 1
+            while i < n:
+                if js[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if js[i] == "`":
+                    i += 1
+                    break
+                i += 1
+            out.append(js[start:i])
+            last = "value"
+            continue
+        if c.isspace():
+            out.append(c)
+            i += 1
+            continue
+        if c.isalpha() or c in "_$":
+            j = i + 1
+            while j < n and (js[j].isalnum() or js[j] in "_$"):
+                j += 1
+            word = js[i:j]
+            out.append(word)
+            last = "op" if word in _REGEX_AFTER else "value"
+            i = j
+            continue
+        if c.isdigit() or (c == "." and i + 1 < n and js[i + 1].isdigit()):
+            j = i + 1
+            while j < n and (js[j].isalnum() or js[j] in "._"):
+                j += 1
+            out.append(js[i:j])
+            last = "value"
+            i = j
+            continue
+        out.append(c)
+        last = "value" if c in ")]" else "op"
+        i += 1
+    return "".join(out)
 
 
 def _wired_on_each_new_map(init: str, show: str) -> bool:
@@ -52,5 +159,7 @@ def test_one_wiring_point_is_not_enough():
     for literal in ('s.replace(/"/g, "")', "x = /`/;", "return /[/']+/.test(s);"):
         assert _without_comments(f"{literal} // gone") == f"{literal} "
     assert _without_comments("a = b / 2; // c / d") == "a = b / 2; "
+    assert _without_comments("total /2 // note") == "total /2 "
+    assert _without_comments("a /b/c // note") == "a /b/c "
     src = Path(__file__).read_text()
     assert "foldPhoneOnMapClick" + '" in init or' not in src
