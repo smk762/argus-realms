@@ -250,7 +250,9 @@ async function getOdds(args) {
     your_unit_on_map: o.on_map,
     you_are_shielded: o.shielded,
     odds: rows,
-    note: o.on_map ? (rows.length ? undefined : "that player has no unit on the map") : "your unit is respawning",
+    note: o.on_map
+      ? (rows.length ? undefined : args.user != null ? "that player has no unit on the map" : "there are no enemy units on the map")
+      : "your unit is respawning",
   };
 }
 
