@@ -35,3 +35,17 @@ test("a numeric manifest version still matches the query string", () => {
   assert.equal(cacheUrl(`${tile}?v=3`, 3), `${tile}?v=3`);
   assert.equal(cacheUrl(`${tile}?v=3`, "3"), `${tile}?v=3`);
 });
+
+test("an unsettled in-flight manifest read does not hang a later request", async () => {
+  const manifest = { styles: [{ name: "tolkien", layers: [{ layer: "coast", version: "abc" }] }] };
+  const hung = { get: () => new Promise(() => {}) };
+  const healthy = { get: async () => ({ json: async () => manifest }) };
+  // First request starts an R2 read that never settles (e.g. cancelled Worker request).
+  publishedVersion(hung, "aborted-area", "coast-tolkien", 1_000);
+  // A second request for the same area must do its own read instead of awaiting the dead promise.
+  const version = await Promise.race([
+    publishedVersion(healthy, "aborted-area", "coast-tolkien", 1_000),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("hung on dead in-flight promise")), 500)),
+  ]);
+  assert.equal(version, "abc");
+});
