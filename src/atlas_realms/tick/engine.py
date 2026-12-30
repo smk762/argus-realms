@@ -514,8 +514,11 @@ class _Tick:
                 return "pick a target"
             if c.target_user in (user_id, bot) or (c.target_clan is not None and c.target_clan == me.clan_id):
                 return "pick a target"
-            targets = [x for x in w.users.values() if c.covers(x)]
-            if any(self._contract(bot, x.id, "protect") for x in targets):
+            target_ids = {x.id for x in w.users.values() if c.covers(x)}
+            if any(
+                x.bot == bot and x.kind == "protect" and x.status in ("queued", "active") and x.hirer in target_ids
+                for x in w.contracts.values()
+            ):
                 return "target is under this bot's protection"
         if kind == "protect":
             mine = [

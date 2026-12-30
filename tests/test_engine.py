@@ -1070,3 +1070,12 @@ def test_refused_move_preserves_active_pursuit_and_hunt():
     u = out.world.units[1]
     assert out.order_results == {2: "unreachable"}
     assert u.hunting is True and u.pursue == 2
+
+
+def test_merc_hire_is_refused_when_target_has_queued_protection():
+    w = services_world()
+    # Same tick: player 3 buys protection from bot 2 first, then player 1 tries to hire bot 2 against player 3.
+    orders = [hire(3, 2, "protect", seq=120), hire(1, 2, "merc", seq=121, target=3)]
+    out = step(w, orders)
+    assert out.order_results[120] == "ok"
+    assert out.order_results[121] == "target is under this bot's protection"
