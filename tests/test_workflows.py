@@ -235,3 +235,10 @@ def test_pins_verify_check_rejects_workspace_trust_roots_and_extra_flags(bad_run
 
 def test_pins_verify_check_accepts_staged_verify_run():
     _assert_verify_step_uses_only_staged_trust_roots(_VALID_VERIFY_RUN)
+
+
+def test_ci_checks_branch_rules():
+    jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]
+    uses = jobs.get("branch-rules", {}).get("uses", "")
+    assert uses.startswith("smk762/argus-ci/.github/workflows/branch-rules.yml@")
+    assert PINNED.match(uses)
