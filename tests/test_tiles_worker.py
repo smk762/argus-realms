@@ -96,3 +96,28 @@ def test_a_numeric_manifest_version_still_matches_the_query_string():
     got = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60).stdout)
     assert got["numeric"] == got["tile"] + "?v=3"
     assert got["text"] == got["tile"] + "?v=3"
+
+
+INFLIGHT = """
+import { readFileSync } from "node:fs";
+const src = readFileSync(process.argv[1], "utf8");
+const { publishedVersion } = await import("data:text/javascript," + encodeURIComponent(src));
+const manifest = { styles: [{ name: "tolkien", layers: [{ layer: "coast", version: "abc" }] }] };
+const hung = { get: () => new Promise(() => {}) };
+const healthy = { get: async () => ({ json: async () => manifest }) };
+publishedVersion(hung, "nz", "coast-tolkien", 1000);
+const version = await Promise.race([
+  publishedVersion(healthy, "nz", "coast-tolkien", 1000),
+  new Promise((_, reject) => setTimeout(() => reject(new Error("hung on in-flight promise")), 500)),
+]);
+console.log(JSON.stringify({ version }));
+process.exit(0);
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_an_unsettled_in_flight_read_does_not_hang_a_later_request():
+    """A cancelled Worker request's pending R2 promise must not be cached and block later requests."""
+    cmd = [NODE, "--input-type=module", "-e", INFLIGHT, str(EDGE)]
+    got = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60).stdout)
+    assert got["version"] == "abc"
