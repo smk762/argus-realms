@@ -1,7 +1,7 @@
 // Boots the vendored agent runtime (runtime/, cognizant-ai-labs/agentic-web, Apache-2.0) into the arena's chat panel.
 // app.js imports this only when the player opens the chat, so a player who never does loads none of it and sends
 // nothing anywhere. Adapted from the agentify-website skill's templates/site.js.
-import { discardReview, reviewDetails } from "./actions.js";
+import { confirmReview, discardReview, reviewDetails } from "./actions.js";
 
 const HERE = new URL("./", import.meta.url).href;
 
@@ -54,10 +54,16 @@ export async function review(items) {
   if (items.length === 1 && items[0].origin === origin && Object.hasOwn(DIALOGS, items[0].action)) {
     const content = await dialogContent(items[0]);
     if (content.refusal) throw new Error(content.refusal);
-    const ok = await new Promise((resolve) => openDialog(content, resolve));
-    if (!ok) discardReview(items[0].action, items[0].arguments);
+    let ok = false;
+    try {
+      ok = await new Promise((resolve) => openDialog(content, resolve));
+    } catch (e) {
+      discardReview(content.reviewId);
+      throw e;
+    }
+    const confirmed = ok ? confirmReview(content.reviewId) : (discardReview(content.reviewId), false);
     document.getElementById("ns-input")?.focus();
-    return ok;
+    return confirmed;
   }
   return defaultReview(items);
 }
@@ -72,6 +78,7 @@ export async function dialogContent(item) {
   return {
     ...DIALOGS[item.action],
     details: details.refusal ? {} : details,
+    reviewId: details.reviewId,
     refusal: details.refusal,
     exact: `${item.action} (${item.effect})\n${JSON.stringify(item.arguments, null, 2)}`,
   };
@@ -117,7 +124,18 @@ function openDialog(content, resolve) {
   no.addEventListener("click", () => dialog.close("decline"));
   buttons.append(yes, no);
   dialog.append(exact, buttons);
-  dialog.addEventListener("close", () => { dialog.remove(); resolve(dialog.returnValue === "confirm"); });
+  let settled = false;
+  dialog.addEventListener("close", () => {
+    if (settled) return;
+    settled = true;
+    dialog.remove();
+    resolve(dialog.returnValue === "confirm");
+  });
   document.body.append(dialog);
-  dialog.showModal();
+  try {
+    dialog.showModal();
+  } catch (e) {
+    dialog.remove();
+    throw e;
+  }
 }
