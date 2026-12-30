@@ -1058,6 +1058,24 @@ def test_manual_pursue_clears_hunt_mode_so_hunts_does_not_override_it():
     assert u.pursue == 3
 
 
+def test_unreachable_pursue_preserves_existing_pursuit_and_order_seq():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])
+    isolated = sorted(h3.grid_ring(CENTRE, 3))[5]
+    add_player(w, 3, isolated)
+    w.hexes[isolated].playable = False  # unreachable target
+    out = step(w, [Order(id=1, user_id=1, kind="pursue", payload={"user": 2}, seq=1)])
+    assert out.order_results == {1: "ok"}
+    before = out.world.units[1]
+    assert before.pursue == 2 and before.order_seq == 1
+    out2 = step(out.world, [Order(id=2, user_id=1, kind="pursue", payload={"user": 3}, seq=99)])
+    after = out2.world.units[1]
+    assert out2.order_results == {2: "unreachable"}
+    assert after.pursue == 2
+    assert after.order_seq == 1
+
+
 def test_refused_move_preserves_active_pursuit_and_hunt():
     w = make_world(spawn=None, radius=4)
     add_player(w, 1, CENTRE)

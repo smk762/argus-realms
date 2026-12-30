@@ -434,8 +434,10 @@ class _Tick:
             return "can't attack while shielded"
         if not them.on_map:
             return "not on the map"
+        prev_pursue, prev_seq = u.pursue, u.order_seq
         u.pursue, u.order_seq = them.user_id, seq
         if not self._chase(u):
+            u.pursue, u.order_seq = prev_pursue, prev_seq
             return "unreachable"
         u.hunting = False
         return "ok"
@@ -508,7 +510,7 @@ class _Tick:
                 c.target_user = w.users[target].id
             elif me.nemesis_user is not None or me.nemesis_clan is not None:
                 c.target_user, c.target_clan = me.nemesis_user, me.nemesis_clan
-            elif active is not None and active.covers(me):
+            elif active is not None and active.covers(me) and active.hirer in w.users:
                 c.target_user = active.hirer  # hunted, with no nemesis of your own: turn it on whoever hired it
             else:
                 return "pick a target"
