@@ -284,7 +284,9 @@ test("a coin-spending order carries the price the player confirmed, and none goe
   assert.equal(unconfirmed.ok, false);
   assert.match(unconfirmed.reason, /not shown a price/);
   assert.deepEqual(orders(a.calls), []);
-  await actions.reviewDetails("hire", args); // what mount.js's dialog does before the player confirms
+  const shown = await actions.reviewDetails("hire", args); // what mount.js's dialog does before the player confirms
+  assert.equal((await hire(args)).ok, false, "an unconfirmed dialog does not spend");
+  assert.equal(actions.confirmReview(shown.reviewId), true);
   await hire({ kind: "protect", bot }); // the same call, its arguments in another order
   const price = st.bots_for_hire[bot].quotes.protect;
   // The same order the hire dialog's button sends (app.js: { bot, kind, ...when(), max_price: price }).

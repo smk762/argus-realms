@@ -54,11 +54,16 @@ export async function review(items) {
   if (items.length === 1 && items[0].origin === origin && Object.hasOwn(DIALOGS, items[0].action)) {
     const content = await dialogContent(items[0]);
     if (content.refusal) throw new Error(content.refusal);
-    const ok = await new Promise((resolve) => openDialog(content, resolve));
-    if (ok) confirmReview(content.reviewId);
-    else discardReview(content.reviewId);
+    let ok = false;
+    try {
+      ok = await new Promise((resolve) => openDialog(content, resolve));
+    } catch (e) {
+      discardReview(content.reviewId);
+      throw e;
+    }
+    const confirmed = ok ? confirmReview(content.reviewId) : (discardReview(content.reviewId), false);
     document.getElementById("ns-input")?.focus();
-    return ok;
+    return confirmed;
   }
   return defaultReview(items);
 }
@@ -119,7 +124,18 @@ function openDialog(content, resolve) {
   no.addEventListener("click", () => dialog.close("decline"));
   buttons.append(yes, no);
   dialog.append(exact, buttons);
-  dialog.addEventListener("close", () => { dialog.remove(); resolve(dialog.returnValue === "confirm"); });
+  let settled = false;
+  dialog.addEventListener("close", () => {
+    if (settled) return;
+    settled = true;
+    dialog.remove();
+    resolve(dialog.returnValue === "confirm");
+  });
   document.body.append(dialog);
-  dialog.showModal();
+  try {
+    dialog.showModal();
+  } catch (e) {
+    dialog.remove();
+    throw e;
+  }
 }

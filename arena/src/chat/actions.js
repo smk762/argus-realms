@@ -442,16 +442,36 @@ export const ACTIONS = [
   },
 ];
 
-// Each confirmation dialog gets its own id so overlapping reviews for the same action and arguments never
-// overwrite or discard one another's confirmed price. When the player confirms a dialog (mount.js -> confirmReview),
-// that exact dialog's price moves into the approved queue and paid() sends it as max_price.
-let nextReviewId = 0;
-const pendingReviews = new Map(); // id -> { key, price }
-const approvedPrices = new Map(); // key -> number[]
-const callKey = (action, args) => `${action} ${JSON.stringify(Object.entries(args || {}).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
+// Each confirmation dialog gets its own unforgeable reviewId so overlapping reviews for the same action and arguments
+// never overwrite or discard one another's price. Only a review explicitly confirmed by mount.js (confirmReview) moves
+// into approvedPrices; paid() consumes exclusively from approvedPrices so an open/unconfirmed dialog can never spend.
+const MAX_PENDING_REVIEWS = 64;
+const MAX_APPROVED_PER_KEY = 16;
+const APPROVED_TTL_MS = 30_000;
+const pendingReviews = new Map(); // symbol -> { key, price }
+const approvedPrices = new Map(); // key -> Array<{ price, confirmedAt }>
+const callKey = (action, args) =>
+  `${action} ${JSON.stringify(Object.entries(args || {}).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
+const isValidPrice = (price) => typeof price === "number" && Number.isFinite(price) && price >= 0;
+
+function pruneApproved(key, now = Date.now()) {
+  const queue = approvedPrices.get(key);
+  if (!queue) return null;
+  const fresh = queue.filter((e) => now - e.confirmedAt <= APPROVED_TTL_MS);
+  if (!fresh.length) {
+    approvedPrices.delete(key);
+    return null;
+  }
+  if (fresh.length !== queue.length) approvedPrices.set(key, fresh);
+  return fresh;
+}
 
 function recordReview(details, action, args, price) {
-  const id = ++nextReviewId;
+  if (!isValidPrice(price)) return { refusal: "Could not read a valid price to confirm." };
+  if (pendingReviews.size >= MAX_PENDING_REVIEWS) {
+    pendingReviews.delete(pendingReviews.keys().next().value);
+  }
+  const id = Symbol("review");
   pendingReviews.set(id, { key: callKey(action, args), price });
   Object.defineProperty(details, "reviewId", { value: id });
   return details;
@@ -459,22 +479,15 @@ function recordReview(details, action, args, price) {
 
 async function paid(action, args, payload) {
   const key = callKey(action, args);
+  const approved = pruneApproved(key);
   let price;
-  const approved = approvedPrices.get(key);
   if (approved && approved.length) {
-    price = approved.shift();
+    price = approved.shift().price;
     if (!approved.length) approvedPrices.delete(key);
-  } else {
-    // Direct callers (e.g. unit tests calling reviewDetails then execute without mount.review) succeed only when
-    // there is a single unambiguous pending review for this call.
-    const matches = [...pendingReviews.entries()].filter(([, v]) => v.key === key);
-    if (matches.length === 1) {
-      const [id, entry] = matches[0];
-      pendingReviews.delete(id);
-      price = entry.price;
-    }
   }
-  if (price == null) return { ok: false, reason: "Nothing was spent: the player was not shown a price to confirm." };
+  if (!isValidPrice(price)) {
+    return { ok: false, reason: "Nothing was spent: the player was not shown a price to confirm." };
+  }
   return submit(action, { ...payload, max_price: price });
 }
 
@@ -484,21 +497,31 @@ export function registerActions(actions) {
 
 // The player confirmed this specific dialog: bind its price to the next matching paid() call.
 export function confirmReview(id) {
+  if (typeof id !== "symbol") return false;
   const entry = pendingReviews.get(id);
   if (!entry) return false;
   pendingReviews.delete(id);
+  if (!isValidPrice(entry.price)) return false;
+  const now = Date.now();
+  for (const k of approvedPrices.keys()) pruneApproved(k, now);
+  if (!approvedPrices.has(entry.key) && approvedPrices.size >= MAX_PENDING_REVIEWS) {
+    approvedPrices.delete(approvedPrices.keys().next().value);
+  }
   const queue = approvedPrices.get(entry.key) || [];
-  queue.push(entry.price);
+  if (queue.length >= MAX_APPROVED_PER_KEY) queue.shift();
+  queue.push({ price: entry.price, confirmedAt: now });
   approvedPrices.set(entry.key, queue);
   return true;
 }
 
-// The player said no: forget only that dialog's price (or by action+args for legacy callers).
+// The player said no: forget only that dialog's pending review (or by action+args for legacy callers).
 export function discardReview(idOrAction, args) {
-  if (typeof idOrAction === "number") {
+  if (idOrAction == null) return;
+  if (typeof idOrAction === "symbol") {
     pendingReviews.delete(idOrAction);
     return;
   }
+  if (typeof idOrAction !== "string") return;
   const key = callKey(idOrAction, args);
   for (const [id, entry] of pendingReviews) {
     if (entry.key === key) pendingReviews.delete(id);
@@ -516,18 +539,21 @@ export async function reviewDetails(action, args) {
   if (action === "hire") {
     const q = st.bots_for_hire[args.bot];
     if (!q) return { refusal: `${names.get(args.bot) ?? `Player ${args.bot}`} is not a bot you can hire.` };
+    const price = q.quotes?.[args.kind];
+    if (!isValidPrice(price)) return { refusal: "Could not read a valid price to confirm." };
     const what = { merc: "Mercenary (15 min)", guard: "Guard (1 h)", protect: "Protection (24 h)" }[args.kind];
-    const d = { Bot: names.get(args.bot), Service: what, Price: `${q.quotes[args.kind].toFixed(1)} coins`, "You have": coins };
+    const d = { Bot: names.get(args.bot), Service: what, Price: `${price.toFixed(1)} coins`, "You have": coins };
     if (args.kind === "merc") {
       const n = me.nemesis && me.nemesis.kind === "user" ? names.get(me.nemesis.id) : null;
       d.Target = args.target != null ? names.get(args.target) ?? `Player ${args.target}` : n ? `${n} (your nemesis)` : "your nemesis";
     }
     if (q.free_in > 0 && args.kind !== "protect") d.Starts = `in ${mins(q.free_in)} min (busy)`;
-    return recordReview(d, action, args, q.quotes[args.kind]);
+    return recordReview(d, action, args, price);
   }
   if (action === "buy_city") {
     const price = st.city_prices[args.hex];
     if (price == null) return { refusal: "That hex is not a bot's city, so it is not for sale." };
+    if (!isValidPrice(price)) return { refusal: "Could not read a valid price to confirm." };
     const h = st.hexes.find((x) => x.h3 === args.hex);
     // The label only names the city: a failed fetch shows its hex instead of blocking the purchase.
     const named = (await places(st).catch(() => [])).find((p) => p.h3 === args.hex);
@@ -538,6 +564,7 @@ export async function reviewDetails(action, args) {
     const c = st.cities.find((x) => x.h3 === args.hex);
     if (!c) return { refusal: "That hex is not one of your cities." };
     if (!(c.repair_cost > 0)) return { refusal: `${c.name || "That city"}'s garrison is already full.` };
+    if (!isValidPrice(c.repair_cost)) return { refusal: "Could not read a valid price to confirm." };
     const d = { City: c.name || args.hex, Garrison: `${c.garrison} / ${c.garrison_max}`, Fee: `${c.repair_cost.toFixed(1)} coins`, "You have": coins };
     return recordReview(d, action, args, c.repair_cost);
   }
