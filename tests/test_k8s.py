@@ -72,7 +72,7 @@ def test_render_refuses_a_region_the_arena_doesnt_have():
         k8s.render(["cook-strait", "atlantis"])
 
 
-SECRETISH = re.compile(r"pass(word)?|secret|token|credential", re.I)
+SECRETISH = re.compile(r"pass(?:word)?|secret|token|credential|(?:^|_)pwd(?:$|_)", re.I)
 
 
 def secret_leaks(node, where: str = "") -> list[str]:
@@ -617,8 +617,15 @@ def _credential_sources(spec: dict) -> list[str]:
     found = []
     for c in [*(spec.get("initContainers") or []), *spec["containers"]]:
         for item in c.get("env") or []:
-            in_url = re.search(r"://[^/@\s]*:[^/@\s]+@|\bpassword\s*=", item.get("value") or "", re.I)
-            if item["name"] == "PGPASSWORD" or "secretKeyRef" in (item.get("valueFrom") or {}) or in_url:
+            val = item.get("value") or ""
+            in_url = re.search(r"://[^/@\s]*:[^/@\s]+@|\bpassword\s*=", val, re.I)
+            literal_secret = bool(SECRETISH.search(item["name"]) and val and not item.get("valueFrom"))
+            if (
+                item["name"] == "PGPASSWORD"
+                or "secretKeyRef" in (item.get("valueFrom") or {})
+                or in_url
+                or literal_secret
+            ):
                 found.append(f"{c['name']}: env {item['name']}")
         if c.get("envFrom"):
             found.append(f"{c['name']}: envFrom")
@@ -640,6 +647,12 @@ def _credential_sources(spec: dict) -> list[str]:
         {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://u:pw@db:5432/x"}]}]},
         {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "host=db user=u password=pw"}]}]},
         {"containers": [{"name": "c", "env": [{"name": "DSN", "value": "postgresql://db/x?password=pw"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "POSTGRES_PASSWORD", "value": "hunter2"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DB_PASSWORD", "value": "hunter2"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "REDIS_PASS", "value": "hunter2"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "API_SECRET", "value": "s3cr3t"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "AUTH_TOKEN", "value": "tok"}]}]},
+        {"containers": [{"name": "c", "env": [{"name": "DB_PWD", "value": "pw"}]}]},
         {"containers": [{"name": "c"}], "volumes": [{"name": "v", "projected": {"sources": [{"secret": {}}]}}]},
     ],
 )
