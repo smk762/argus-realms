@@ -372,7 +372,7 @@ def python_zip(dest: Path, regions: list[dict]) -> str:
     data/regions.json with the committed world manifests (never dist's, whose styles depend on the tiles), so the
     browser and the CPython reference build the same worlds."""
     tmp = dest / "realms.zip"
-    dest.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         _add_tree(z, ROOT / "src" / "atlas_realms", "atlas_realms", ("__pycache__", "_version.py"))
         _add_tree(z, _package_dir("argus_atlas"), "argus_atlas", ATLAS_SKIP)
