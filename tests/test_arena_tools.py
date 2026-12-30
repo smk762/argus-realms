@@ -557,3 +557,11 @@ def test_download_refuses_a_redirect_off_http():
         thread.join(timeout=5)
     with pytest.raises(ValueError, match="non-http"):
         build.download("file:///etc/passwd")
+
+
+def test_python_zip_succeeds_when_output_directory_already_exists(tmp_path):
+    dest = tmp_path / "py"
+    dest.mkdir()
+    name = build.python_zip(dest, build.load_index())
+    assert name.endswith(".zip")
+    assert (dest / name).is_file()
