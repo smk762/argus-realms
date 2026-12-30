@@ -435,7 +435,10 @@ class _Tick:
         if not them.on_map:
             return "not on the map"
         u.pursue, u.order_seq = them.user_id, seq
-        return "ok" if self._chase(u) else "unreachable"
+        if not self._chase(u):
+            return "unreachable"
+        u.hunting = False
+        return "ok"
 
     def _chase(self, u: Unit) -> bool:
         """Point a pursuer's path at its target's hex. False (and the pursuit ends) when it can't be reached."""

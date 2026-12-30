@@ -1041,3 +1041,18 @@ def test_a_contract_runs_its_minutes_whatever_the_tick_length():
     assert out.world.contracts[1].status == "active"
     out = step(out.world, t=t, n=DEFAULT.guard_minutes)
     assert out.world.contracts[1].status == "done"
+
+
+def test_manual_pursue_clears_hunt_mode_so_hunts_does_not_override_it():
+    w = make_world(spawn=None, radius=4)
+    add_player(w, 1, CENTRE)
+    add_player(w, 2, sorted(h3.grid_ring(CENTRE, 3))[0])  # nemesis
+    add_player(w, 3, RING1[0])  # non-nemesis enemy
+    w.users[1].subscriber, w.users[2].bot, w.users[1].nemesis_user = True, True, 2
+    out = step(w, [Order(id=1, user_id=1, kind="hunt", payload={"on": True}, seq=1)])
+    assert out.world.units[1].hunting and out.world.units[1].pursue == 2
+    out = step(out.world, [Order(id=2, user_id=1, kind="pursue", payload={"user": 3}, seq=2)])
+    u = out.world.units[1]
+    assert out.order_results == {2: "ok"}
+    assert u.hunting is False
+    assert u.pursue == 3
