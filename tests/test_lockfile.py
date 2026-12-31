@@ -1,11 +1,13 @@
 """Python dependencies install from uv.lock, so a range in pyproject.toml cannot float under CI."""
 
 import re
+import shlex
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -124,10 +126,174 @@ def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: st
         assert _sync_args_are_locked(match.group(1)), label or match.group(0)
 
 
+_PIP_GLOBAL_VALUE_FLAGS = frozenset(
+    {
+        "--python",
+        "--log",
+        "--proxy",
+        "--retries",
+        "--timeout",
+        "--exists-action",
+        "--trusted-host",
+        "--cert",
+        "--client-cert",
+        "--cache-dir",
+        "--keyring-provider",
+        "--use-feature",
+        "--use-deprecated",
+    }
+)
+_SHELL_PREFIXES = frozenset({"if", "then", "elif", "else", "do", "!", "command", "exec", "time"})
+_SHELL_CONTROL = frozenset({";", "&&", "||", "|", "&", "(", ")"})
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_PIP_EXE_RE = re.compile(r"pip(?:\d+(?:\.\d+)*)?")
+_PYTHON_EXE_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?")
+
+
+def _workflow_run_scripts(text: str) -> list[str]:
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return [text]
+    if isinstance(doc, str):
+        return [doc]
+    scripts: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            run = node.get("run")
+            if isinstance(run, str):
+                scripts.append(run)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(doc)
+    return scripts
+
+
+def _split_shell_commands(script: str) -> list[list[str]]:
+    joined = re.sub(r"\\\r?\n", " ", script)
+    lex = shlex.shlex(joined, posix=True, punctuation_chars=";&|()\n")
+    lex.whitespace = " \t\r"
+    try:
+        tokens = list(lex)
+    except ValueError:
+        commands: list[list[str]] = []
+        for line in joined.splitlines():
+            code = line.split("#", 1)[0]
+            for segment in re.split(r"(?:&&|\|\||[;|&()])", code):
+                parts = segment.split()
+                if parts:
+                    commands.append(parts)
+        return commands
+    commands = []
+    current: list[str] = []
+    for token in tokens:
+        if token in _SHELL_CONTROL or set(token) <= {"\n"}:
+            if current:
+                commands.append(current)
+                current = []
+        else:
+            current.append(token)
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _strip_shell_prefixes(cmd: list[str]) -> list[str]:
+    i = 0
+    while i < len(cmd):
+        tok = cmd[i]
+        if tok in _SHELL_PREFIXES or _ENV_ASSIGN_RE.fullmatch(tok):
+            i += 1
+        elif tok in {"env", "sudo"}:
+            i += 1
+            while i < len(cmd) and cmd[i].startswith("-"):
+                i += 1
+        else:
+            break
+    return cmd[i:]
+
+
+def _pip_args_from_command(cmd: list[str]) -> list[str] | None:
+    cmd = _strip_shell_prefixes(cmd)
+    if not cmd:
+        return None
+    exe = Path(cmd[0]).name
+    if _PIP_EXE_RE.fullmatch(exe):
+        return cmd[1:]
+    if _PYTHON_EXE_RE.fullmatch(exe):
+        i = 1
+        while i < len(cmd):
+            tok = cmd[i]
+            if tok == "-m" and i + 1 < len(cmd):
+                return cmd[i + 2 :] if cmd[i + 1] == "pip" else None
+            if tok in {"-W", "-X"}:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                if tok.startswith("-c"):
+                    return None
+                i += 1
+                continue
+            return None
+        return None
+    if exe == "uv" and len(cmd) >= 2:
+        if cmd[1] == "run":
+            for idx in range(2, len(cmd)):
+                sub = _pip_args_from_command(cmd[idx:])
+                if sub is not None:
+                    return sub
+        if cmd[1] == "pip":
+            return cmd[2:]
+    return None
+
+
+def _pip_install_args(cmd: list[str]) -> list[str] | None:
+    pip_args = _pip_args_from_command(cmd)
+    if pip_args is None:
+        return None
+    i = 0
+    while i < len(pip_args):
+        tok = pip_args[i]
+        if tok == "--":
+            return None
+        if tok in _PIP_GLOBAL_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return pip_args[i + 1 :] if tok == "install" else None
+    return None
+
+
+def _install_requires_hashes(install_args: list[str]) -> bool:
+    opts = install_args[: install_args.index("--")] if "--" in install_args else install_args
+    return "--require-hashes" in opts
+
+
+def _assert_script_has_no_unlocked_pip_install(script: str, *, label: str = "") -> None:
+    for cmd in _split_shell_commands(script):
+        install_args = _pip_install_args(cmd)
+        if install_args is not None and not _install_requires_hashes(install_args):
+            raise AssertionError(f"unlocked pip install in {label or 'workflow'}: {' '.join(cmd)}")
+        stripped = _strip_shell_prefixes(cmd)
+        if stripped and Path(stripped[0]).name in {"sh", "bash", "zsh", "dash"}:
+            for idx, tok in enumerate(stripped[1:], start=1):
+                if tok == "--":
+                    break
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", tok) and idx + 1 < len(stripped):
+                    _assert_script_has_no_unlocked_pip_install(stripped[idx + 1], label=label)
+                    break
+
+
 def _assert_no_unlocked_pip_install(text: str, *, label: str = "") -> None:
-    for line in text.splitlines():
-        if re.search(r"\bpip3?\s+install\b", line) and "--require-hashes" not in line:
-            raise AssertionError(f"unlocked pip install in {label or 'workflow'}: {line.strip()}")
+    for script in _workflow_run_scripts(text):
+        _assert_script_has_no_unlocked_pip_install(script, label=label)
 
 
 def test_install_uses_the_lock():
@@ -178,9 +344,44 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
         _assert_every_run_is_no_sync(recipe)
 
 
-def test_lock_check_rejects_unlocked_pip_install():
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '      - run: pip install "pillow>=10.0"\n',
+        "      - run: python3 -m pip install requests\n",
+        "      - run: python3.12 -u -m pip --no-cache-dir install requests\n",
+        "      - run: pip3.12 install pillow\n",
+        "      - run: /usr/bin/pip3.12 --python /usr/bin/python3.12 install pillow\n",
+        "      - run: pip install foo # --require-hashes\n",
+        "      - run: pip install --require-hashes -r req.txt && pip install bar\n",
+        "      - run: pip install foo -- --require-hashes\n",
+        "      - run: |\n          pip \\\n            install pillow\n",
+        "      - run: bash -c 'pip install pillow'\n",
+    ],
+)
+def test_lock_check_rejects_unlocked_pip_install(snippet):
     with pytest.raises(AssertionError, match="unlocked pip install"):
-        _assert_no_unlocked_pip_install('      - run: pip install "pillow>=10.0"\n', label="ci.yml")
-    with pytest.raises(AssertionError, match="unlocked pip install"):
-        _assert_no_unlocked_pip_install("      - run: python3 -m pip install requests\n", label="ci.yml")
-    _assert_no_unlocked_pip_install("      - run: pip install --require-hashes -r req.txt\n", label="ci.yml")
+        _assert_no_unlocked_pip_install(snippet, label="ci.yml")
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "      - run: pip install --require-hashes -r req.txt\n",
+        "      - run: |\n          pip install \\\n            --require-hashes \\\n            -r req.txt\n",
+        "      # Never run pip install pillow here\n      - run: uv sync --locked\n",
+        "      - run: |\n          # pip install pillow\n          uv sync --locked\n",
+    ],
+)
+def test_lock_check_accepts_hashed_pip_install_and_comments(snippet):
+    _assert_no_unlocked_pip_install(snippet, label="ci.yml")
+
+
+def test_static_job_scopes_opsec_denylist_to_build_check_step():
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["static"]
+    assert "OPSEC_DENYLIST" not in (job.get("env") or {}), (
+        "static job must not expose OPSEC_DENYLIST to checkout, setup-uv, or uv sync"
+    )
+    steps_with_secret = [s for s in job["steps"] if "OPSEC_DENYLIST" in (s.get("env") or {})]
+    assert len(steps_with_secret) == 1
+    assert "scripts/build_static.py --check" in steps_with_secret[0].get("run", "")
