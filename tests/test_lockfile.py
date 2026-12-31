@@ -124,6 +124,12 @@ def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: st
         assert _sync_args_are_locked(match.group(1)), label or match.group(0)
 
 
+def _assert_no_unlocked_pip_install(text: str, *, label: str = "") -> None:
+    for line in text.splitlines():
+        if re.search(r"\bpip3?\s+install\b", line) and "--require-hashes" not in line:
+            raise AssertionError(f"unlocked pip install in {label or 'workflow'}: {line.strip()}")
+
+
 def test_install_uses_the_lock():
     _assert_every_sync_is_locked((ROOT / "Makefile").read_text(), makefile=True)
     # GitHub Actions runs both extensions. An empty match must fail: a missing or
@@ -134,6 +140,7 @@ def test_install_uses_the_lock():
     for path in workflows:
         text = path.read_text()
         assert "uv pip install" not in text, path.name
+        _assert_no_unlocked_pip_install(text, label=path.name)
         if "uv sync" in text:
             _assert_every_sync_is_locked(text, label=path.name)
 
@@ -169,3 +176,11 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
     recipe = "test:\n\t$(UV) run pytest\n"
     with pytest.raises(AssertionError, match="omits --no-sync"):
         _assert_every_run_is_no_sync(recipe)
+
+
+def test_lock_check_rejects_unlocked_pip_install():
+    with pytest.raises(AssertionError, match="unlocked pip install"):
+        _assert_no_unlocked_pip_install('      - run: pip install "pillow>=10.0"\n', label="ci.yml")
+    with pytest.raises(AssertionError, match="unlocked pip install"):
+        _assert_no_unlocked_pip_install("      - run: python3 -m pip install requests\n", label="ci.yml")
+    _assert_no_unlocked_pip_install("      - run: pip install --require-hashes -r req.txt\n", label="ci.yml")
