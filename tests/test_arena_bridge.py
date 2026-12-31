@@ -406,3 +406,16 @@ def test_a_backslash_in_a_region_path_is_a_slash_before_the_containment_check(tm
     loaded = load_regions(index, root)
     assert loaded[0].outline == (root / "sub" / "x.json").resolve()
     assert loaded[0].manifest == {"ok": True}
+
+
+def test_server_new_solo_rejects_client_supplied_seed():
+    """Solo seeds are replay-only in the browser bridge; the shared NewSolo model rejects client-supplied seeds."""
+    from pydantic import ValidationError
+
+    from atlas_realms.protocol import NewSolo
+
+    with pytest.raises(ValidationError):
+        NewSolo(seed=SEED)
+
+    design = (ROOT / "arena" / "DESIGN.md").read_text()
+    assert "must never back a scored, competitive, shared, or\nrewarded result" in design

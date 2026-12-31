@@ -4,7 +4,7 @@
 where FastAPI isn't available, so both validate requests and describe the game the same way.
 """
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from atlas_realms.bots import PERSONALITIES
 from atlas_realms.rules.classes import CLASSES
@@ -15,6 +15,8 @@ SPAWNS = [(-41.2865, 174.7762), (-41.2906, 174.0010)]  # Wellington side, Picton
 
 
 class NewSolo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field("You", min_length=1, max_length=24)
     unit_class: str = "barbarian"
     bots: list[str] = Field(default_factory=lambda: list(DEFAULT_ROSTER), max_length=len(PERSONALITIES))
