@@ -176,7 +176,9 @@ jobs:
         with:
           ref: refs/heads/${{ github.base_ref }}
           path: .bolt-base
-          sparse-checkout: .bolt
+          sparse-checkout: |
+            .bolt
+            .github/workflows/ci.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Stage base pin trust roots
@@ -186,6 +188,10 @@ jobs:
           cp .bolt-base/.bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
           cp .bolt-base/.bolt/policy "$RUNNER_TEMP/bolt-trust/policy"
           cp .bolt-base/.bolt/pins.lock "$RUNNER_TEMP/bolt-trust/pins.lock"
+          sed -n 's/^[[:space:]]*GIT_BOLT_URL:[[:space:]]*//p' .bolt-base/.github/workflows/ci.yml | tr -d "\"'" | head -n 1 > "$RUNNER_TEMP/bolt-trust/git-bolt.url"
+          sed -n 's/^[[:space:]]*GIT_BOLT_SHA256:[[:space:]]*//p' .bolt-base/.github/workflows/ci.yml | tr -d "\"'" | head -n 1 > "$RUNNER_TEMP/bolt-trust/git-bolt.sha256"
+          test -s "$RUNNER_TEMP/bolt-trust/git-bolt.url"
+          test -s "$RUNNER_TEMP/bolt-trust/git-bolt.sha256"
           rm -rf .bolt-base
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,10 +203,15 @@ jobs:
           cp .bolt/argus-ci-release-signers "$RUNNER_TEMP/bolt-trust/argus-ci-release-signers"
           cp .bolt/policy "$RUNNER_TEMP/bolt-trust/policy"
           cp .bolt/pins.lock "$RUNNER_TEMP/bolt-trust/pins.lock"
+          printf '%s\n' "$GIT_BOLT_URL" > "$RUNNER_TEMP/bolt-trust/git-bolt.url"
+          printf '%s\n' "$GIT_BOLT_SHA256" > "$RUNNER_TEMP/bolt-trust/git-bolt.sha256"
       - name: Install git-bolt
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
-          echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+          url="$(cat "$RUNNER_TEMP/bolt-trust/git-bolt.url")"
+          sha="$(cat "$RUNNER_TEMP/bolt-trust/git-bolt.sha256")"
+          test -n "$url" && test -n "$sha"
+          curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$url"
+          echo "$sha  $RUNNER_TEMP/git-bolt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/git-bolt"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Verify action pins
