@@ -235,10 +235,12 @@ def test_pins_job_loads_git_bolt_verifier_from_base_branch_on_pull_requests():
     install_step = next((s for s in steps if s.get("name") == "Install git-bolt"), None)
     assert install_step is not None
     install_run = install_step["run"]
-    assert "$GIT_BOLT_URL" not in install_run, "Install git-bolt must read staged base URL, not PR env GIT_BOLT_URL"
-    assert "$GIT_BOLT_SHA256" not in install_run, (
-        "Install git-bolt must read staged base SHA-256, not PR env GIT_BOLT_SHA256"
-    )
+    for git_bolt_var in ("GIT_BOLT_URL", "GIT_BOLT_SHA256"):
+        assert f"${git_bolt_var}" not in install_run, f"Install git-bolt must not read PR env {git_bolt_var}"
+        assert f"${{{git_bolt_var}}}" not in install_run, f"Install git-bolt must not read PR env {git_bolt_var}"
+        assert git_bolt_var not in (install_step.get("env") or {}), (
+            f"Install git-bolt must not map PR env {git_bolt_var}"
+        )
     assert '"$RUNNER_TEMP/bolt-trust/git-bolt.url"' in install_run
     assert '"$RUNNER_TEMP/bolt-trust/git-bolt.sha256"' in install_run
 
