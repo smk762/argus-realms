@@ -1,7 +1,6 @@
 """Python dependencies install from uv.lock, so a range in pyproject.toml cannot float under CI."""
 
 import re
-import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -224,37 +223,72 @@ def _workflow_run_scripts(text: str, *, label: str = "") -> list[str]:
     return scripts
 
 
-class _CommentPreservingStream:
-    """Character stream for shlex whose readline() leaves '\\n' unread so comments still split lines."""
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-        self._pos = 0
-
-    def read(self, size: int = 1) -> str:
-        if size < 0:
-            chunk = self._text[self._pos :]
-            self._pos = len(self._text)
-            return chunk
-        chunk = self._text[self._pos : self._pos + size]
-        self._pos += len(chunk)
-        return chunk
-
-    def readline(self) -> str:
-        nl = self._text.find("\n", self._pos)
-        end = len(self._text) if nl == -1 else nl
-        chunk = self._text[self._pos : end]
-        self._pos = end
-        return chunk
+def _tokenize_shell(text: str) -> list[tuple[str, bool]]:
+    """Lex shell text into (token, is_separator) pairs, keeping quoted punctuation out of operators."""
+    tokens: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    has_token = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r":
+            if has_token:
+                tokens.append(("".join(buf), False))
+                buf = []
+                has_token = False
+            i += 1
+        elif ch == "#" and not has_token:
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+        elif ch in _SHELL_PUNCT_CHARS:
+            if has_token:
+                tokens.append(("".join(buf), False))
+                buf = []
+                has_token = False
+            tokens.append((ch, True))
+            i += 1
+        elif ch == "'":
+            has_token = True
+            end = text.find("'", i + 1)
+            if end == -1:
+                raise ValueError("No closing quotation")
+            buf.append(text[i + 1 : end])
+            i = end + 1
+        elif ch == '"':
+            has_token = True
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in {'"', "\\", "$", "`"}:
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i >= n:
+                raise ValueError("No closing quotation")
+            i += 1
+        elif ch == "\\":
+            has_token = True
+            if i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+            else:
+                buf.append(ch)
+                i += 1
+        else:
+            has_token = True
+            buf.append(ch)
+            i += 1
+    if has_token:
+        tokens.append(("".join(buf), False))
+    return tokens
 
 
 def _split_shell_commands(script: str) -> list[list[str]]:
     joined = re.sub(r"\\\r?\n", " ", script)
-    lex = shlex.shlex(_CommentPreservingStream(joined), posix=True, punctuation_chars=";&|()\n")
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
     try:
-        tokens = list(lex)
+        tokens = _tokenize_shell(joined)
     except ValueError:
         commands: list[list[str]] = []
         for line in joined.splitlines():
@@ -266,8 +300,8 @@ def _split_shell_commands(script: str) -> list[list[str]]:
         return commands
     commands = []
     current: list[str] = []
-    for token in tokens:
-        if token and set(token) <= _SHELL_PUNCT_CHARS:
+    for token, is_sep in tokens:
+        if is_sep:
             if current:
                 commands.append(current)
                 current = []
@@ -430,20 +464,23 @@ def _assert_command_has_no_unlocked_pip_install(cmd: list[str], *, label: str = 
         return
     if exe in {"sh", "bash", "zsh", "dash"}:
         i = 1
+        saw_c = False
         while i < len(stripped):
             tok = stripped[i]
             if tok == "--":
+                i += 1
                 break
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", tok):
+                saw_c = True
             if re.fullmatch(r"[-+][A-Za-z]*o", tok):
                 i += 2
                 continue
-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", tok) and i + 1 < len(stripped):
-                _assert_script_has_no_unlocked_pip_install(stripped[i + 1], label=label)
-                break
             if tok.startswith(("-", "+")):
                 i += 1
                 continue
             break
+        if saw_c and i < len(stripped):
+            _assert_script_has_no_unlocked_pip_install(stripped[i], label=label)
 
 
 def _assert_script_has_no_unlocked_pip_install(script: str, *, label: str = "") -> None:
@@ -529,6 +566,10 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
         "      - run: |\n          [ -f ok ] || { pip install pillow; }\n",
         "      - run: bash -c 'pip install pillow'\n",
         "      - run: bash -euo pipefail -c 'pip install pillow'\n",
+        "      - run: bash -eco pipefail 'pip install pillow'\n",
+        "      - run: sh -co pipefail 'pip install pillow'\n",
+        "      - run: bash -c -o pipefail 'pip install pillow'\n",
+        "      - run: bash -c -- 'pip install pillow'\n",
         "      - run: uv run --no-sync -m pip install pillow\n",
         "      - run: uv run --no-sync -- python -m pip install pillow\n",
         "      - run: uv run --no-sync bash -c 'pip install pillow'\n",
@@ -552,10 +593,17 @@ def test_lock_check_rejects_unlocked_pip_install(snippet):
         "      - run: uv run --no-sync python scripts/foo.py pip install\n",
         "      - run: uv run --no-sync echo pip install pillow\n",
         "      - run: bash scripts/foo.sh -c 'pip install pillow'\n",
+        '      - run: echo ";" pip install pillow\n',
+        "      - run: echo '|' pip install pillow\n",
     ],
 )
 def test_lock_check_accepts_hashed_pip_install_and_comments(snippet):
     _assert_no_unlocked_pip_install(snippet, label="ci.yml")
+
+
+def test_split_shell_commands_keeps_quoted_punctuation_in_same_command():
+    assert _split_shell_commands('echo ";" pip install pillow') == [["echo", ";", "pip", "install", "pillow"]]
+    assert _split_shell_commands("echo '|' && echo ';'") == [["echo", "|"], ["echo", ";"]]
 
 
 def test_lock_check_rejects_invalid_workflow_yaml():
