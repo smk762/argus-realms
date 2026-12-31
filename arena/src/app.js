@@ -24,6 +24,16 @@ const sentNames = new Map();
 // wall clock: the session catches up the ticks due since the last request, as the server does.
 
 const SAVE_KEY = "arena-save", SAVE_MS = 3000;
+const REFUSED_SAVE_PREFIX = "arena-save-refused-", REFUSED_SAVE_LAST_KEY = "arena-save-refused-last";
+
+function backupRefusedSave(blob, storage = store, now = Date.now()) {
+  const lastKey = storage.get(REFUSED_SAVE_LAST_KEY);
+  if (lastKey && storage.get(lastKey) === blob) return lastKey;
+  const key = `${REFUSED_SAVE_PREFIX}${now}`;
+  if (!storage.set(key, blob)) return null;
+  storage.set(REFUSED_SAVE_LAST_KEY, key);
+  return key;
+}
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
 // Touch wording and long-press follow the input device, not the screen width: a coarse pointer without hover.
 const TOUCH = matchMedia("(pointer: coarse), (hover: none)");
@@ -1809,6 +1819,8 @@ function startDialog() {
     if (seed && /^[0-9a-f]{64}$/i.test(seed)) body.seed = seed;
     let r;
     try { r = await api("/api/solo", body); } catch (err) { toast(err.message); return; }
+    store.del(SAVE_KEY);
+    store.del("solo");
     store.set("solo", r.id);
     store.set("seed", r.seed);
     store.set("region", r.region);
@@ -2135,12 +2147,13 @@ async function main() {
     try {
       r = await restore(blob);
     } catch (e) {
-      // Only a save the rules refuse for good is dropped: another build or a missing map (409), or unreadable (422).
-      // Anything else (the engine failing, say) may pass, so the save stays for the next load.
+      // A refused save (another build/missing map 409, or malformed 422) is backed up under a separate key and left
+      // intact until the player confirms a new game; any other failure (e.g. engine error) stays for the next load.
       const refused = /^(409|422) /.test(e.message);
-      if (refused) { store.del(SAVE_KEY); store.del("solo"); }
-      toast(e.message.startsWith("409") ? "Your saved game is from an older version of the rules: start a new one"
-        : refused ? `Couldn't load the saved game: ${e.message}`
+      const backedUp = refused ? backupRefusedSave(blob) : null;
+      toast(e.message.startsWith("409")
+        ? `Your saved game is from an older version of the rules (${backedUp ? "backed up" : "kept"}): start a new one when ready`
+        : refused ? `Couldn't load the saved game (${e.message}; ${backedUp ? "backed up" : "kept"}): start a new one when ready`
         : `Couldn't load the saved game (${e.message}): it is kept, reload to try again`);
       if (!refused) return;
     }

@@ -78,8 +78,9 @@ is off or full the player is told once that the game ends with the tab.
 region) first, before decompressing or parsing the session payload. A save from another format version, another rules
 build, or a missing map is refused (409) at the envelope check. Only after the envelope passes is the payload
 decompressed (with a bounded output cap) and schema-validated as JSON data into `Session`; any malformed, mismatched,
-or non-JSON blob is refused (422). When `restore()` refuses a save (409 or 422), the client clears `arena-save` and
-opens a fresh game.
+or non-JSON blob is refused (422). When `restore()` refuses a save (409 or 422), the client keeps a backup of the
+refused blob under `localStorage["arena-save-refused-<timestamp>"]`, leaves `arena-save` intact while opening the
+new-game dialog, and only clears the active save after the player confirms starting a new game.
 
 The "When away" setting survives a closed tab: as the page hides, the client records what it would have done; on the
 next load `restore(..., away="pause")` keeps the closed time out of the game, and `away="shield"` raises the shield
