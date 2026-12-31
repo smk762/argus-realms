@@ -106,12 +106,14 @@ const manifest = { styles: [{ name: "tolkien", layers: [{ layer: "coast", versio
 const hung = { get: () => new Promise(() => {}) };
 const healthy = { get: async () => ({ json: async () => manifest }) };
 publishedVersion(hung, "nz", "coast-tolkien", 1000);
+let timer;
 const version = await Promise.race([
   publishedVersion(healthy, "nz", "coast-tolkien", 1000),
-  new Promise((_, reject) => setTimeout(() => reject(new Error("hung on in-flight promise")), 500)),
-]);
-console.log(JSON.stringify({ version }));
-process.exit(0);
+  new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("hung on in-flight promise")), 500);
+  }),
+]).finally(() => clearTimeout(timer));
+process.stdout.write(JSON.stringify({ version }) + "\\n", () => process.exit(0));
 """
 
 

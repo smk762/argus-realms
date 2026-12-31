@@ -43,9 +43,12 @@ test("an unsettled in-flight manifest read does not hang a later request", async
   // First request starts an R2 read that never settles (e.g. cancelled Worker request).
   publishedVersion(hung, "aborted-area", "coast-tolkien", 1_000);
   // A second request for the same area must do its own read instead of awaiting the dead promise.
+  let timer;
   const version = await Promise.race([
     publishedVersion(healthy, "aborted-area", "coast-tolkien", 1_000),
-    new Promise((_, reject) => setTimeout(() => reject(new Error("hung on dead in-flight promise")), 500)),
-  ]);
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("hung on dead in-flight promise")), 500);
+    }),
+  ]).finally(() => clearTimeout(timer));
   assert.equal(version, "abc");
 });
