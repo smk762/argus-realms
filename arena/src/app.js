@@ -9,6 +9,7 @@ const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; /* private mode, or full */ } },
   del(k) { try { localStorage.removeItem(k); } catch { /* private mode */ } },
+  keys() { try { return Object.keys(localStorage); } catch { return []; } },
 };
 const $ = (id) => document.getElementById(id);
 const BASE = new URL(".", location.href).href; // tiles are relative to the page, wherever it is served
@@ -24,13 +25,24 @@ const sentNames = new Map();
 // wall clock: the session catches up the ticks due since the last request, as the server does.
 
 const SAVE_KEY = "arena-save", SAVE_MS = 3000;
-const REFUSED_SAVE_PREFIX = "arena-save-refused-", REFUSED_SAVE_LAST_KEY = "arena-save-refused-last";
+const REFUSED_SAVE_PREFIX = "arena-save-refused-", REFUSED_SAVE_LAST_KEY = "arena-save-refused-last", MAX_REFUSED_BACKUPS = 2;
 
 function backupRefusedSave(blob, storage = store, now = Date.now()) {
   const lastKey = storage.get(REFUSED_SAVE_LAST_KEY);
   if (lastKey && storage.get(lastKey) === blob) return lastKey;
   const key = `${REFUSED_SAVE_PREFIX}${now}`;
-  if (!storage.set(key, blob)) return null;
+  const existing = (typeof storage.keys === "function" ? storage.keys() : [])
+    .filter((k) => k.startsWith(REFUSED_SAVE_PREFIX) && k !== REFUSED_SAVE_LAST_KEY && k !== key)
+    .sort((a, b) => Number(a.slice(REFUSED_SAVE_PREFIX.length)) - Number(b.slice(REFUSED_SAVE_PREFIX.length)));
+  while (existing.length >= MAX_REFUSED_BACKUPS) {
+    storage.del(existing.shift());
+  }
+  let wrote = storage.set(key, blob);
+  while (!wrote && existing.length > 0) {
+    storage.del(existing.shift());
+    wrote = storage.set(key, blob);
+  }
+  if (!wrote) return null;
   storage.set(REFUSED_SAVE_LAST_KEY, key);
   return key;
 }

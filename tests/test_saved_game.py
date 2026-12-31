@@ -176,3 +176,61 @@ async function runSubmit(apiImpl) {
 })().catch((err) => { console.error(err); process.exit(1); });
 """
     subprocess.run(["node", "-e", script], cwd=ROOT, check=True)
+
+
+def test_arena_refused_save_backups_are_pruned_and_evicted_on_quota_pressure() -> None:
+    """Refused-save backups are bounded so repeated refusals cannot exhaust localStorage quota."""
+    script = r"""
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const src = fs.readFileSync("arena/src/app.js", "utf8");
+
+const prefixMatch = src.match(/const REFUSED_SAVE_PREFIX = [^;]+;/);
+assert.ok(prefixMatch, "REFUSED_SAVE_PREFIX constant");
+const fnMatch = src.match(/function backupRefusedSave\([\s\S]*?\n\}/);
+assert.ok(fnMatch, "backupRefusedSave helper");
+
+const backupRefusedSave = new Function(`${prefixMatch[0]}\n${fnMatch[0]}\nreturn backupRefusedSave;`)();
+
+const data = new Map([["arena-save", "active-blob"]]);
+const storage = {
+  get: (k) => (data.has(k) ? data.get(k) : null),
+  set: (k, v) => { data.set(k, v); return true; },
+  del: (k) => { data.delete(k); },
+  keys: () => [...data.keys()],
+};
+
+backupRefusedSave("blob-1", storage, 1700000001000);
+backupRefusedSave("blob-2", storage, 1700000002000);
+backupRefusedSave("blob-3", storage, 1700000003000);
+backupRefusedSave("blob-4", storage, 1700000004000);
+
+const backupKeys = [...data.keys()]
+  .filter((k) => k.startsWith("arena-save-refused-") && k !== "arena-save-refused-last")
+  .sort();
+assert.deepEqual(backupKeys, ["arena-save-refused-1700000003000", "arena-save-refused-1700000004000"]);
+assert.equal(data.get("arena-save"), "active-blob");
+
+// Under quota pressure, older refused backups are evicted before giving up.
+const tight = new Map([["arena-save", "active-blob"]]);
+const MAX_BYTES = 30;
+const used = () => [...tight.values()].reduce((acc, v) => acc + v.length, 0);
+const tightStore = {
+  get: (k) => (tight.has(k) ? tight.get(k) : null),
+  set: (k, v) => {
+    const prev = tight.has(k) ? tight.get(k).length : 0;
+    if (used() - prev + v.length > MAX_BYTES) return false;
+    tight.set(k, v);
+    return true;
+  },
+  del: (k) => { tight.delete(k); },
+  keys: () => [...tight.keys()],
+};
+const k1 = backupRefusedSave("1234567890", tightStore, 1700000010000);
+assert.equal(k1, "arena-save-refused-1700000010000");
+const k2 = backupRefusedSave("abcdefghij12345", tightStore, 1700000020000);
+assert.equal(k2, "arena-save-refused-1700000020000");
+assert.equal(tight.has(k1), false, "older backup must be evicted when quota is tight");
+assert.equal(tight.get("arena-save"), "active-blob", "active save must remain untouched");
+"""
+    subprocess.run(["node", "-e", script], cwd=ROOT, check=True)
