@@ -464,20 +464,23 @@ def _assert_command_has_no_unlocked_pip_install(cmd: list[str], *, label: str = 
         return
     if exe in {"sh", "bash", "zsh", "dash"}:
         i = 1
+        saw_c = False
         while i < len(stripped):
             tok = stripped[i]
             if tok == "--":
+                i += 1
                 break
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", tok):
+                saw_c = True
             if re.fullmatch(r"[-+][A-Za-z]*o", tok):
                 i += 2
                 continue
-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", tok) and i + 1 < len(stripped):
-                _assert_script_has_no_unlocked_pip_install(stripped[i + 1], label=label)
-                break
             if tok.startswith(("-", "+")):
                 i += 1
                 continue
             break
+        if saw_c and i < len(stripped):
+            _assert_script_has_no_unlocked_pip_install(stripped[i], label=label)
 
 
 def _assert_script_has_no_unlocked_pip_install(script: str, *, label: str = "") -> None:
@@ -563,6 +566,10 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
         "      - run: |\n          [ -f ok ] || { pip install pillow; }\n",
         "      - run: bash -c 'pip install pillow'\n",
         "      - run: bash -euo pipefail -c 'pip install pillow'\n",
+        "      - run: bash -eco pipefail 'pip install pillow'\n",
+        "      - run: sh -co pipefail 'pip install pillow'\n",
+        "      - run: bash -c -o pipefail 'pip install pillow'\n",
+        "      - run: bash -c -- 'pip install pillow'\n",
         "      - run: uv run --no-sync -m pip install pillow\n",
         "      - run: uv run --no-sync -- python -m pip install pillow\n",
         "      - run: uv run --no-sync bash -c 'pip install pillow'\n",
