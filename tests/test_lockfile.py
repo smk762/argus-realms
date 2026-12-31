@@ -224,9 +224,33 @@ def _workflow_run_scripts(text: str, *, label: str = "") -> list[str]:
     return scripts
 
 
+class _CommentPreservingStream:
+    """Character stream for shlex whose readline() leaves '\\n' unread so comments still split lines."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._pos = 0
+
+    def read(self, size: int = 1) -> str:
+        if size < 0:
+            chunk = self._text[self._pos :]
+            self._pos = len(self._text)
+            return chunk
+        chunk = self._text[self._pos : self._pos + size]
+        self._pos += len(chunk)
+        return chunk
+
+    def readline(self) -> str:
+        nl = self._text.find("\n", self._pos)
+        end = len(self._text) if nl == -1 else nl
+        chunk = self._text[self._pos : end]
+        self._pos = end
+        return chunk
+
+
 def _split_shell_commands(script: str) -> list[list[str]]:
     joined = re.sub(r"\\\r?\n", " ", script)
-    lex = shlex.shlex(joined, posix=True, punctuation_chars=";&|()\n")
+    lex = shlex.shlex(_CommentPreservingStream(joined), posix=True, punctuation_chars=";&|()\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     try:
@@ -508,6 +532,9 @@ def test_run_recipe_check_rejects_uv_run_without_no_sync():
         "      - run: uv run --no-sync -m pip install pillow\n",
         "      - run: uv run --no-sync -- python -m pip install pillow\n",
         "      - run: uv run --no-sync bash -c 'pip install pillow'\n",
+        "      - run: |\n          set -euo pipefail # strict\n          pip install pillow\n",
+        "      - run: |\n          pip install --require-hashes -r req.txt # pinned\n          pip install pillow\n",
+        "      - run: |\n          echo ok # don't break\n          pip install pillow\n",
     ],
 )
 def test_lock_check_rejects_unlocked_pip_install(snippet):
