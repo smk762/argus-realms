@@ -145,7 +145,7 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
         for idx, s in enumerate(steps)
         if s.get("if") == "github.event_name == 'pull_request'"
         and (s.get("with") or {}).get("ref") == "refs/heads/${{ github.base_ref }}"
-        and (s.get("with") or {}).get("sparse-checkout") == ".bolt"
+        and ".bolt" in str((s.get("with") or {}).get("sparse-checkout") or "").splitlines()
     ]
     assert len(base_checkouts) == 1, (
         "pins job must check out .bolt from refs/heads/${{ github.base_ref }} on pull_request"
@@ -190,6 +190,57 @@ def test_pins_job_loads_trust_roots_from_base_branch_on_pull_requests():
     assert any(bolt_codeowners_line_names_owner(line) for line in codeowners.splitlines()), (
         "changes to .bolt/ must name a CODEOWNERS owner (@user or @org/team)"
     )
+
+
+def test_pins_job_loads_git_bolt_verifier_from_base_branch_on_pull_requests():
+    """On pull requests, git-bolt's URL and SHA-256 must be staged from the base branch, not taken from PR env."""
+    steps = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]["pins"]["steps"]
+    base_checkout = next(
+        (
+            s
+            for s in steps
+            if s.get("if") == "github.event_name == 'pull_request'"
+            and (s.get("with") or {}).get("ref") == "refs/heads/${{ github.base_ref }}"
+        ),
+        None,
+    )
+    assert base_checkout is not None
+    sparse_entries = [
+        line.strip()
+        for line in str((base_checkout.get("with") or {}).get("sparse-checkout") or "").splitlines()
+        if line.strip()
+    ]
+    assert ".github/workflows/ci.yml" in sparse_entries, (
+        "base checkout must include .github/workflows/ci.yml so git-bolt URL and SHA-256 come from base"
+    )
+    base_path = base_checkout["with"]["path"]
+
+    stage_step = next(
+        (
+            s
+            for s in steps
+            if s.get("if") == "github.event_name == 'pull_request'" and f"{base_path}/.bolt/" in (s.get("run") or "")
+        ),
+        None,
+    )
+    assert stage_step is not None
+    stage_run = stage_step["run"]
+    rm_at = stage_run.index(f"rm -rf {base_path}")
+    for staged in ("git-bolt.url", "git-bolt.sha256"):
+        assert f"{base_path}/.github/workflows/ci.yml" in stage_run
+        staged_ref = f'"$RUNNER_TEMP/bolt-trust/{staged}"'
+        assert staged_ref in stage_run
+        assert stage_run.index(staged_ref) < rm_at
+
+    install_step = next((s for s in steps if s.get("name") == "Install git-bolt"), None)
+    assert install_step is not None
+    install_run = install_step["run"]
+    assert "$GIT_BOLT_URL" not in install_run, "Install git-bolt must read staged base URL, not PR env GIT_BOLT_URL"
+    assert "$GIT_BOLT_SHA256" not in install_run, (
+        "Install git-bolt must read staged base SHA-256, not PR env GIT_BOLT_SHA256"
+    )
+    assert '"$RUNNER_TEMP/bolt-trust/git-bolt.url"' in install_run
+    assert '"$RUNNER_TEMP/bolt-trust/git-bolt.sha256"' in install_run
 
 
 _VALID_VERIFY_RUN = (
