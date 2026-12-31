@@ -73,11 +73,106 @@ assert.equal(data.get(key3), "different-blob");
 const full = { get: () => null, set: () => false, del: () => {} };
 assert.equal(backupRefusedSave("v3-payload-blob", full, 1700000020000), null);
 
-// Active save is cleared only inside start-form onsubmit after /api/solo succeeds.
-const submitBlock = src.match(/\$\("start-form"\)\.onsubmit = async[\s\S]*?\n  \};/);
-assert.ok(submitBlock, "start-form onsubmit handler");
-const apiIdx = submitBlock[0].indexOf('api("/api/solo"');
-const delIdx = submitBlock[0].indexOf("store.del(SAVE_KEY)");
-assert.ok(apiIdx >= 0 && delIdx > apiIdx, "store.del(SAVE_KEY) must run after /api/solo succeeds");
+// Extract the start-form onsubmit handler by balancing braces (handling strings, templates, and comments)
+// rather than stopping at the first `\n  };` indentation sequence.
+function extractBalancedBlock(source, startMarker) {
+  const start = source.indexOf(startMarker);
+  assert.ok(start >= 0, `missing ${startMarker}`);
+  const openBrace = source.indexOf("{", start + startMarker.length);
+  assert.ok(openBrace >= 0, `missing opening brace for ${startMarker}`);
+  let depth = 0;
+  let i = openBrace;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      i = nl === -1 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      assert.ok(end >= 0, "unterminated block comment");
+      i = end + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      i += 1;
+      while (i < source.length && source[i] !== ch) {
+        if (source[i] === "\\") i += 2;
+        else i += 1;
+      }
+      assert.ok(i < source.length, "unterminated string literal");
+      i += 1;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+    i += 1;
+  }
+  assert.fail(`unbalanced braces for ${startMarker}`);
+}
+
+// Verify brace-balanced extraction is not truncated by a nested `\n  };` inside the handler.
+const synthetic = '$("start-form").onsubmit = async (e) => {\n  const inner = () => {\n    return 1;\n  };\n  store.del(SAVE_KEY);\n};';
+assert.ok(extractBalancedBlock(synthetic, '$("start-form").onsubmit = async').includes("store.del(SAVE_KEY)"));
+
+const submitHandlerSrc = extractBalancedBlock(src, '$("start-form").onsubmit = async');
+const arrowExpr = submitHandlerSrc.slice(submitHandlerSrc.indexOf("async"));
+
+async function runSubmit(apiImpl) {
+  const saved = new Map([["arena-save", "v3-payload-blob"], ["solo", "local"]]);
+  const delLog = [];
+  const toasts = [];
+  let closed = false;
+  let began = null;
+  const mockStore = {
+    get: (k) => (saved.has(k) ? saved.get(k) : null),
+    set: (k, v) => { saved.set(k, v); return true; },
+    del: (k) => { delLog.push(k); saved.delete(k); },
+  };
+  const mockDollar = (id) => ({ close: () => { if (id === "start") closed = true; } });
+  class MockFormData {
+    get(k) { return { name: "Hero", unit_class: "barbarian", subscriber: null, region: "cook-strait" }[k] ?? null; }
+    getAll(k) { return k === "bots" ? ["jackal"] : []; }
+  }
+  const handler = new Function(
+    "SAVE_KEY", "store", "api", "toast", "$", "begin", "FormData", "location",
+    `return (${arrowExpr});`,
+  )(
+    "arena-save",
+    mockStore,
+    apiImpl,
+    (msg) => { toasts.push(msg); },
+    mockDollar,
+    async (id) => { began = id; },
+    MockFormData,
+    { search: "" },
+  );
+  await handler({ preventDefault: () => {}, target: {} });
+  return { saved, delLog, toasts, closed, began };
+}
+
+(async () => {
+  // Failed /api/solo (409 or 422) must leave arena-save intact.
+  for (const status of ["409 conflict", "422 unprocessable"]) {
+    const res = await runSubmit(async () => { throw new Error(status); });
+    assert.equal(res.saved.get("arena-save"), "v3-payload-blob", `arena-save must stay intact on ${status}`);
+    assert.equal(res.delLog.includes("arena-save"), false);
+    assert.equal(res.toasts[0], status);
+    assert.equal(res.began, null);
+    assert.equal(res.closed, false);
+  }
+
+  // Successful /api/solo clears arena-save and begins the new game.
+  const ok = await runSubmit(async () => ({ id: "local", seed: "0".repeat(64), region: "cook-strait" }));
+  assert.equal(ok.saved.has("arena-save"), false, "arena-save must be cleared once /api/solo succeeds");
+  assert.equal(ok.delLog[0], "arena-save");
+  assert.equal(ok.closed, true);
+  assert.equal(ok.began, "local");
+})().catch((err) => { console.error(err); process.exit(1); });
 """
     subprocess.run(["node", "-e", script], cwd=ROOT, check=True)
