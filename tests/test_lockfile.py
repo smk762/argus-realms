@@ -118,7 +118,11 @@ def _sync_args_are_locked(args: str) -> bool:
 
 
 def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: str = "") -> None:
-    pattern = r"\$\(UV\) sync\b([^\n]*)" if makefile else r"uv sync\b([^\n]*)"
+    if makefile:
+        # Only Make recipes can install dependencies; a comment or target text is not a command.
+        pattern = r"(?m)^\t(?!\s*#)[^\n]*\$\(UV\) sync\b([^\n]*)"
+    else:
+        pattern = r"uv sync\b([^\n]*)"
     found = list(re.finditer(pattern, text))
     assert found, f"{label or ('Makefile' if makefile else 'text')} has no uv sync"
     for match in found:
@@ -514,6 +518,12 @@ def test_lock_check_rejects_a_second_unlocked_uv_sync():
         _assert_every_sync_is_locked(mixed)
     makefile = "install:\n\t$(UV) sync --locked --python 3.12\nextra:\n\t$(UV) sync --python 3.12\n"
     with pytest.raises(AssertionError):
+        _assert_every_sync_is_locked(makefile, makefile=True)
+
+
+def test_makefile_lock_check_ignores_comments():
+    makefile = "# $(UV) sync --locked --python 3.12\ninstall:\n\t@echo install dependencies\n"
+    with pytest.raises(AssertionError, match="has no uv sync"):
         _assert_every_sync_is_locked(makefile, makefile=True)
 
 
