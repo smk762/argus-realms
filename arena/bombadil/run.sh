@@ -25,7 +25,7 @@ cleanup() { [[ -z "$server" ]] || kill "$server" 2>/dev/null || true; rm -rf "$t
 trap cleanup EXIT
 
 # Bombadil starts the browser named in CHROME, and has no option for extra browser flags.
-printf '#!/bin/sh\nexec "%s" "$@" --use-angle=swiftshader --enable-unsafe-swiftshader\n' "$chrome" >"$tmp/chromium"
+printf '#!/bin/sh\nexec "%s" "$@" --use-angle=swiftshader --enable-unsafe-swiftshader --disable-dev-shm-usage\n' "$chrome" >"$tmp/chromium"
 chmod +x "$tmp/chromium"
 
 port="${PORT:-4173}"

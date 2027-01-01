@@ -118,11 +118,8 @@ def _sync_args_are_locked(args: str) -> bool:
 
 
 def _assert_every_sync_is_locked(text: str, *, makefile: bool = False, label: str = "") -> None:
-    if makefile:
-        # Only Make recipes can install dependencies; a comment or target text is not a command.
-        pattern = r"(?m)^\t(?!\s*#)[^\n]*\$\(UV\) sync\b([^\n]*)"
-    else:
-        pattern = r"uv sync\b([^\n]*)"
+    # Only Make recipes can install dependencies; a comment or target text is not a command.
+    pattern = r"(?m)^\t(?!\s*#)[^\n]*\$\(UV\) sync\b([^\n]*)" if makefile else r"uv sync\b([^\n]*)"
     found = list(re.finditer(pattern, text))
     assert found, f"{label or ('Makefile' if makefile else 'text')} has no uv sync"
     for match in found:
